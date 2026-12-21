@@ -980,6 +980,52 @@ extension Client {
 // MARK: - Create Model
 
 extension Client {
+    /// Creates a model from an existing model.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the model to create.
+    ///   - from: The name of an existing model to create the new model from.
+    ///   - system: A system prompt for the new model.
+    ///   - template: A prompt template for the new model.
+    ///   - parameters: Model parameters, such as `temperature`.
+    ///   - messages: Message history to include in the new model.
+    ///   - quantize: The quantization level to apply, such as `q4_K_M`.
+    /// - Returns: `true` if the model was successfully created, otherwise `false`.
+    /// - Throws: An error if the request fails.
+    public func createModel(
+        name: Model.ID,
+        from: String,
+        system: String? = nil,
+        template: String? = nil,
+        parameters: [String: Value]? = nil,
+        messages: [Chat.Message]? = nil,
+        quantize: String? = nil
+    )
+        async throws -> Bool
+    {
+        var params: [String: Value] = [
+            "model": .string(name.rawValue),
+            "from": .string(from),
+            "stream": false,
+        ]
+        if let system {
+            params["system"] = .string(system)
+        }
+        if let template {
+            params["template"] = .string(template)
+        }
+        if let parameters {
+            params["parameters"] = .object(parameters)
+        }
+        if let messages {
+            params["messages"] = try Value(messages)
+        }
+        if let quantize {
+            params["quantize"] = .string(quantize)
+        }
+        return try await fetch(.post, "/api/create", params: params)
+    }
+
     /// Creates a model from a Modelfile.
     ///
     /// - Parameters:
@@ -988,6 +1034,11 @@ extension Client {
     ///   - path: The path to the Modelfile.
     /// - Returns: `true` if the model was successfully created, otherwise `false`.
     /// - Throws: An error if the request fails.
+    @available(
+        *, deprecated,
+        message:
+            "Ollama no longer accepts a Modelfile here. Use createModel(name:from:system:template:parameters:messages:quantize:)."
+    )
     public func createModel(
         name: Model.ID,
         modelfile: String? = nil,

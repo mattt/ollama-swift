@@ -989,7 +989,6 @@ extension Client {
     ///   - template: A prompt template for the new model.
     ///   - parameters: Model parameters, such as `temperature`.
     ///   - messages: Message history to include in the new model.
-    ///   - quantize: The quantization level to apply, such as `q4_K_M`.
     /// - Returns: `true` if the model was successfully created, otherwise `false`.
     /// - Throws: An error if the request fails.
     public func createModel(
@@ -998,8 +997,7 @@ extension Client {
         system: String? = nil,
         template: String? = nil,
         parameters: [String: Value]? = nil,
-        messages: [Chat.Message]? = nil,
-        quantize: String? = nil
+        messages: [Chat.Message]? = nil
     )
         async throws -> Bool
     {
@@ -1020,9 +1018,6 @@ extension Client {
         if let messages {
             params["messages"] = try Value(messages)
         }
-        if let quantize {
-            params["quantize"] = .string(quantize)
-        }
         return try await fetch(.post, "/api/create", params: params)
     }
 
@@ -1037,7 +1032,7 @@ extension Client {
     @available(
         *, deprecated,
         message:
-            "Ollama no longer accepts a Modelfile here. Use createModel(name:from:system:template:parameters:messages:quantize:)."
+            "Ollama no longer accepts a Modelfile here. Use createModel(name:from:system:template:parameters:messages:)."
     )
     public func createModel(
         name: Model.ID,

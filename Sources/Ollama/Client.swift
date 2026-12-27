@@ -687,9 +687,9 @@ extension Client {
     public struct EmbedResponse: Decodable, Sendable {
         public let model: Model.ID
         public let embeddings: Embeddings
-        public let totalDuration: TimeInterval
-        public let loadDuration: TimeInterval
-        public let promptEvalCount: Int
+        public let totalDuration: TimeInterval?
+        public let loadDuration: TimeInterval?
+        public let promptEvalCount: Int?
 
         enum CodingKeys: String, CodingKey {
             case model

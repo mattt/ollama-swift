@@ -52,8 +52,7 @@ struct ClientTests {
         #expect(abs(response.createdAt.timeIntervalSinceNow) < 60)
 
         let total = try #require(response.totalDuration)
-        // The unit is nanoseconds.
-        #expect(total > 0 && total < 300e9)
+        #expect(total > .zero && total < .seconds(300))
         #expect(try #require(response.evalDuration) < total)
         #expect(response.promptEvalCount ?? 0 > 0)
         #expect(response.evalCount ?? 0 > 0)
@@ -105,9 +104,15 @@ struct ClientTests {
             try await ollama.listRunningModels().models.first { $0.model == Live.chatModel.rawValue })
         #expect(running.size > 0)
         #expect(running.contextLength ?? 0 > 0)
+        let seconds = running.expiresAt.timeIntervalSinceNow
+        #expect(seconds > 500 && seconds < 610)
 
         _ = try await ollama.chat(
             model: Live.chatModel, messages: [], keepAlive: .forever)
+        let expiresAt = try await ollama.listRunningModels().models
+            .first { $0.model == Live.chatModel.rawValue }?.expiresAt
+        #expect(try #require(expiresAt) > Date(timeIntervalSinceNow: 200 * 365 * 86_400))
+
         _ = try await ollama.generate(model: Live.chatModel, prompt: "", keepAlive: .none)
         let models = try await ollama.listRunningModels().models
         #expect(!models.contains { $0.model == Live.chatModel.rawValue })
@@ -236,7 +241,7 @@ struct ClientTests {
     func testEmbed() async throws {
         let one = try await ollama.embed(model: Live.embedModel, input: "Why is the sky blue?")
         #expect(one.embeddings.rawValue.count == 1)
-        #expect(one.totalDuration ?? 0 > 0)
+        #expect(one.totalDuration ?? .zero > .zero)
         #expect(one.promptEvalCount ?? 0 > 0)
 
         let two = try await ollama.embed(
@@ -302,6 +307,7 @@ struct ClientTests {
 
         let model = try #require(models.first { $0.name == Live.chatModel.rawValue })
         #expect(model.capabilities?.isSuperset(of: [.completion, .vision, .tools, .thinking]) == true)
+        #expect(model.modifiedAt < Date())
 
         for model in models {
             let information = try await ollama.showModel(#require(Model.ID(rawValue: model.name)))

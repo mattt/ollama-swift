@@ -637,7 +637,7 @@ To list the models that are loaded into memory, use `listRunningModels()`.
 do {
     let response = try await client.listModels()
     for model in response.models {
-        print("Model: \(model.name), Modified: \(model.modifiedAt)")
+        print("Model: \(model.name), Modified: \(model.modifiedAt.formatted())")
     }
 } catch {
     print("Error: \(error)")
@@ -854,6 +854,41 @@ let stream = try await client.chatStream(model: "llama3.2", messages: messages)
 let stream = client.chatStream(model: "llama3.2", messages: messages)
 ```
 
+### Durations are `Duration` values
+
+Ollama sends nanoseconds,
+and version 1 gave this number as a `TimeInterval`, which has the unit seconds.
+
+```swift
+// Before
+if let duration = response.totalDuration {
+    print("\(duration / 1_000_000_000) seconds")
+}
+
+// After
+if let duration = response.totalDuration {
+    print("\(duration / .seconds(1)) seconds")
+}
+```
+
+### Dates are `Date` values
+
+The properties `modifiedAt` of a model and `expiresAt` of a running model were strings.
+
+```swift
+// Before
+for model in try await client.listModels().models {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions.insert(.withFractionalSeconds)
+    print(formatter.date(from: model.modifiedAt) ?? .distantPast)
+}
+
+// After
+for model in try await client.listModels().models {
+    print(model.modifiedAt)
+}
+```
+
 ### JSON objects keep the order of their keys
 
 Many models read the parameters of a tool, the properties of a schema,
@@ -960,6 +995,8 @@ let content = Value.string(url).dataValue?.1
 
 ### Changes to initializers and references
 
+The durations and dates in the initializers of responses have the new types.
+
 `Client.init` has one more parameter.
 A reference to it, such as `Client.init(session:host:userAgent:)`, does not compile.
 Use a closure instead.
@@ -968,6 +1005,11 @@ Use a closure instead.
 
 The compiler does not find these changes:
 
+- **A duration divided by a number is still a duration.**
+  The expression `duration / 1_000_000_000` compiles, but its result is now wrong.
+  Search your code for `totalDuration`, `loadDuration`, `promptEvalDuration`, and `evalDuration`,
+  and replace a division by a number, such as `/ 1_000_000_000` or `/ 1e9`, with `/ .seconds(1)`.
+  Text that contains a duration or a date also changes.
 - **Model operations throw errors.**
   If your code ignores the result, as in `_ = try await client.deleteModel("old")`,
   an error now stops the function. Catch the error where a failure is acceptable.
@@ -1008,6 +1050,9 @@ The compiler does not find these changes:
   The part of the path before the endpoint can change.
   Use the part of the address before `/api` as the host.
   A redirect from `http` to `https` continues to work if the host is the same and has the default ports.
+- **Dates must have the format of RFC 3339.**
+  The strategy `iso8601WithFractionalSeconds` throws an error for a day that is not in the calendar,
+  such as February 29, 2023, for the hour 24, and for `UTC` instead of `Z`.
 - **A `userAgent` that is not valid stops each request.**
   If it contains a line break or a character that is not in Latin-1,
   the client throws an error with the code `.invalidRequest`.
@@ -1024,6 +1069,10 @@ The compiler does not find these changes:
   The property `dataValue` decodes it.
 - **A complete schema for a tool keeps all of its keywords.**
   If the `parameters` of a `Tool` are a complete JSON Schema, version 1 removed keywords such as `$defs`.
+- **Saved responses contain dates as text.**
+  A response that you encode has its dates in the format of Ollama.
+  The date strategy of the encoder has no effect, and version 1 cannot read these dates by default.
+  Version 2 reads responses that version 1 saved. Use the default key strategies for both.
 - **`Client.Error` is a `LocalizedError`.**
   If you added this conformance, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.

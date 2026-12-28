@@ -186,7 +186,6 @@ public final class Client: Sendable {
     ) throws -> T {
         do {
             let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
             decoder.userInfo[JSONKeyOrder.userInfoKey] = JSONKeyOrder(data)
             return try decoder.decode(type, from: data)
         } catch {
@@ -358,14 +357,14 @@ extension Client {
         public let done: Bool
         public let context: [Int]?
         public let thinking: String?
-        public let totalDuration: TimeInterval?
-        public let loadDuration: TimeInterval?
+        public let totalDuration: Duration?
+        public let loadDuration: Duration?
         public let promptEvalCount: Int?
         /// The number of prompt tokens read from the cache, if reported by the server.
         public let promptEvalCachedCount: Int?
-        public let promptEvalDuration: TimeInterval?
+        public let promptEvalDuration: Duration?
         public let evalCount: Int?
-        public let evalDuration: TimeInterval?
+        public let evalDuration: Duration?
 
         enum CodingKeys: String, CodingKey {
             case model
@@ -405,12 +404,12 @@ extension Client {
             done: Bool,
             context: [Int]? = nil,
             thinking: String? = nil,
-            totalDuration: TimeInterval? = nil,
-            loadDuration: TimeInterval? = nil,
+            totalDuration: Duration? = nil,
+            loadDuration: Duration? = nil,
             promptEvalCount: Int? = nil,
-            promptEvalDuration: TimeInterval? = nil,
+            promptEvalDuration: Duration? = nil,
             evalCount: Int? = nil,
-            evalDuration: TimeInterval? = nil,
+            evalDuration: Duration? = nil,
             promptEvalCachedCount: Int? = nil
         ) {
             self.model = model
@@ -591,19 +590,19 @@ extension Client {
         public let done: Bool
 
         /// The total duration of the chat.
-        public let totalDuration: TimeInterval?
+        public let totalDuration: Duration?
         /// The load duration of the chat.
-        public let loadDuration: TimeInterval?
+        public let loadDuration: Duration?
         /// The prompt evaluation count of the chat.
         public let promptEvalCount: Int?
         /// The number of prompt tokens read from the cache, if reported by the server.
         public let promptEvalCachedCount: Int?
         /// The prompt evaluation duration of the chat.
-        public let promptEvalDuration: TimeInterval?
+        public let promptEvalDuration: Duration?
         /// The evaluation count of the chat.
         public let evalCount: Int?
         /// The evaluation duration of the chat.
-        public let evalDuration: TimeInterval?
+        public let evalDuration: Duration?
 
         private enum CodingKeys: String, CodingKey {
             case model
@@ -637,12 +636,12 @@ extension Client {
             createdAt: Date,
             message: Chat.Message,
             done: Bool,
-            totalDuration: TimeInterval? = nil,
-            loadDuration: TimeInterval? = nil,
+            totalDuration: Duration? = nil,
+            loadDuration: Duration? = nil,
             promptEvalCount: Int? = nil,
-            promptEvalDuration: TimeInterval? = nil,
+            promptEvalDuration: Duration? = nil,
             evalCount: Int? = nil,
-            evalDuration: TimeInterval? = nil,
+            evalDuration: Duration? = nil,
             promptEvalCachedCount: Int? = nil
         ) {
             self.model = model
@@ -800,8 +799,8 @@ extension Client {
     public struct EmbedResponse: Decodable, Sendable {
         public let model: Model.ID
         public let embeddings: Embeddings
-        public let totalDuration: TimeInterval?
-        public let loadDuration: TimeInterval?
+        public let totalDuration: Duration?
+        public let loadDuration: Duration?
         public let promptEvalCount: Int?
 
         enum CodingKeys: String, CodingKey {
@@ -988,7 +987,7 @@ extension Client {
             /// The name of the model.
             public let name: String
             /// The date and time the model was modified.
-            public let modifiedAt: String
+            public let modifiedAt: Date
             /// The size of the model.
             public let size: Int64
             /// The digest of the model.
@@ -1018,7 +1017,7 @@ extension Client {
             ///   - capabilities: The capabilities of the model.
             public init(
                 name: String,
-                modifiedAt: String,
+                modifiedAt: Date,
                 size: Int64,
                 digest: String,
                 details: Ollama.Model.Details,
@@ -1071,7 +1070,7 @@ extension Client {
             /// The details of the running model.
             public let details: Ollama.Model.Details
             /// The date and time the running model expires.
-            public let expiresAt: String
+            public let expiresAt: Date
             /// The size of the running model in VRAM.
             public let sizeVRAM: Int64
             /// The context length the model was loaded with,

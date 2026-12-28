@@ -4,12 +4,8 @@ import Testing
 
 struct DataExtensionsTests {
     @Test
-    func testIsDataURL() {
-        #expect(Data.isDataURL(string: "data:,A%20brief%20note"))
-        #expect(Data.isDataURL(string: "data:text/plain,Hello%2C%20World%21"))
-        #expect(Data.isDataURL(string: "data:text/plain;charset=utf-8,Hello%2C%20World%21"))
-        #expect(Data.isDataURL(string: "data:text/plain;base64,SGVsbG8sIFdvcmxkIQ=="))
-        #expect(!Data.isDataURL(string: "https://example.com"))
+    func testParseOtherURL() {
+        #expect(Data.parseDataURL("https://example.com") == nil)
     }
 
     @Test

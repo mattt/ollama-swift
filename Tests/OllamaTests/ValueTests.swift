@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import Ollama
@@ -186,5 +187,42 @@ struct ValueTests {
         #expect(Int(object) == nil)
         #expect(Double(object) == nil)
         #expect(String(object) == nil)
+    }
+
+    @Test(
+        "Text that looks like a data URL does not change",
+        arguments: [
+            "data:,hello world",
+            "data: apples, oranges and pears",
+            "data:text/plain;charset=utf-8,Hello%2C%20World%21",
+            "data:image/png;base64,iVBORw0KGgo=",
+        ])
+    func dataURLText(text: String) throws {
+        let value = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode([text]))
+        #expect(value == .array([.string(text)]))
+        #expect(try Value(["content": text]).objectValue?["content"] == .string(text))
+    }
+
+    @Test("Data from a data URL")
+    func dataFromDataURL() throws {
+        let data = Data("Hello, World!".utf8)
+
+        let decoded = try #require(Value.string("data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==").dataValue)
+        #expect(decoded.mimeType == "text/plain")
+        #expect(decoded.1 == data)
+
+        #expect(Value.data(mimeType: "text/plain", data).dataValue?.1 == data)
+        #expect(Value.string("Hello, World!").dataValue == nil)
+    }
+
+    @Test
+    func intAsDouble() {
+        #expect(Value.int(1).doubleValue == 1)
+    }
+
+    @Test(arguments: ["42", "-1", "1.5", "true", "null", "1e3"])
+    func textThatLooksLikeAnotherType(text: String) throws {
+        let value = try JSONDecoder().decode(Value.self, from: Data("[\"\(text)\"]".utf8))
+        #expect(value == .array([.string(text)]))
     }
 }

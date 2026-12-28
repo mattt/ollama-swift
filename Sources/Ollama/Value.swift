@@ -9,6 +9,10 @@ public enum Value: Hashable, Sendable {
     case int(Int)
     case double(Double)
     case string(String)
+    /// Data that is encoded as a string that contains a data URL.
+    ///
+    /// JSON has no type for data, so a data URL decodes as a ``string(_:)``.
+    /// Use ``dataValue`` to read its content.
     case data(mimeType: String? = nil, Data)
     case array([Value])
     case object([String: Value])
@@ -64,11 +68,18 @@ public enum Value: Hashable, Sendable {
         return value
     }
 
-    /// Returns the data value and optional MIME type if the value is `data`,
+    /// Returns the data value and optional MIME type
+    /// if the value is `data` or a `string` that contains a data URL,
     /// otherwise returns `nil`.
     public var dataValue: (mimeType: String?, Data)? {
-        guard case let .data(mimeType: mimeType, data) = self else { return nil }
-        return (mimeType: mimeType, data)
+        switch self {
+        case .data(let mimeType, let data):
+            return (mimeType: mimeType, data)
+        case .string(let value):
+            return Data.parseDataURL(value).map { (mimeType: $0.mimeType, $0.data) }
+        default:
+            return nil
+        }
     }
 
     /// Returns the `[Value]` value if the value is an `array`,
@@ -101,13 +112,7 @@ extension Value: Codable {
         } else if let value = try? container.decode(Double.self) {
             self = .double(value)
         } else if let value = try? container.decode(String.self) {
-            if Data.isDataURL(string: value),
-                case let (mimeType, data)? = Data.parseDataURL(value)
-            {
-                self = .data(mimeType: mimeType, data)
-            } else {
-                self = .string(value)
-            }
+            self = .string(value)
         } else if let value = try? container.decode([Value].self) {
             self = .array(value)
         } else if let value = try? container.decode([String: Value].self) {

@@ -912,6 +912,27 @@ extension Client {
 The properties `totalDuration`, `loadDuration`, and `promptEvalCount` are now optional,
 because the server omits them when they are zero.
 
+### Data URL functions are gone
+
+Other packages, such as the MCP Swift SDK, added functions with the same names to `Data`,
+so an app that used two of these packages could not call the functions.
+Use a `Value` instead:
+
+```swift
+// Before
+let url = image.dataURLEncoded(mimeType: "image/png")
+let isDataURL = Data.isDataURL(string: url)
+let content = Data.parseDataURL(url)?.data
+
+// After
+let url = Value.data(mimeType: "image/png", image).description
+let isDataURL = Value.string(url).dataValue != nil
+let content = Value.string(url).dataValue?.1
+```
+
+`isDataURL` checked only the form of the text.
+`dataValue` is also `nil` if the client cannot decode the data, as in `data:image/png;base64,?`.
+
 ### Changes to initializers and references
 
 `Client.init` has one more parameter.
@@ -963,6 +984,9 @@ The compiler does not find these changes:
 - **The path of the host is kept.**
   For the host `https://example.com/ollama`, the client uses `https://example.com/ollama/api/chat`.
   Before, it removed `/ollama`. If your host ends with `/api`, remove that part.
+- **Text that looks like a data URL stays text.**
+  A string such as `data:text/plain;base64,SGk=` in a response is a `Value.string`, not a `Value.data`.
+  The property `dataValue` decodes it.
 - **`Client.Error` is a `LocalizedError`.**
   If you added this conformance, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.

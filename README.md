@@ -903,6 +903,10 @@ The compiler does not find these changes:
 - **Cancelled requests throw a `CancellationError`.**
   Before, a cancelled request threw a `URLError`, and a cancelled stream ended without an error.
   If the task is already cancelled, the client sends nothing.
+- **The client waits longer.**
+  The default session waits for data for up to one hour. Before, it stopped after 60 seconds,
+  which was too short to load a large model.
+  Pass a `URLSession` to `Client.init` for a different limit.
 - **The path of the host is kept.**
   For the host `https://example.com/ollama`, the client uses `https://example.com/ollama/api/chat`.
   Before, it removed `/ollama`. If your host ends with `/api`, remove that part.

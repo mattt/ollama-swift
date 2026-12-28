@@ -25,6 +25,16 @@ struct ClientConfigurationTests {
     }
 
     @Test
+    func waitsForSlowServer() {
+        let configuration = Client.default.session.configuration
+        #expect(configuration.timeoutIntervalForRequest == 3600)
+        #expect(configuration.httpMaximumConnectionsPerHost == 100)
+
+        let session = URLSession(configuration: .ephemeral)
+        #expect(Client(session: session, host: Client.defaultHost).session === session)
+    }
+
+    @Test
     func sendsUserAgent() async throws {
         let server = StubServer(.json(#"{"version":"0.40.26"}"#))
         _ = try await server.client(userAgent: "MyApp/1.0").version()
@@ -37,5 +47,13 @@ struct ClientConfigurationTests {
         let server = StubServer(.json(#"{"version":"0.40.26"}"#))
         _ = try await server.client().version()
         #expect(try server.request().headers["Cache-Control"] == "no-store")
+    }
+
+    @Test
+    func keepsSessionOfCaller() async throws {
+        let server = StubServer(.json(#"{"version":"0.40.26"}"#))
+        _ = try await server.client().version()
+        _ = try await server.client().version()
+        #expect(server.requests.count == 2)
     }
 }

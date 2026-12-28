@@ -35,15 +35,20 @@ public final class Client: Sendable {
     /// Requests skip the URL cache of the session.
     let session: URLSession
 
+    /// Whether the client created the session.
+    private let ownsSession: Bool
+
     /// Creates a client with the specified session, host, and user agent.
     ///
     /// - Parameters:
     ///   - session: The underlying client session.
-    ///     Defaults to a session with the default configuration and no URL cache.
+    ///     If you do not provide one, the client creates a session that waits up to one hour for data,
+    ///     because the server sends nothing while it loads a model
+    ///     or generates a response that is not streamed.
     ///   - host: The host URL to use for requests. Do not include `/api`.
     ///   - userAgent: The value for the `User-Agent` header sent in requests, if any. Defaults to `nil`.
     public init(
-        session: URLSession = Client.makeDefaultSession(),
+        session: URLSession? = nil,
         host: URL,
         userAgent: String? = nil
     ) {
@@ -54,14 +59,24 @@ public final class Client: Sendable {
 
         self.host = host
         self.userAgent = userAgent
-        self.session = session
+        self.ownsSession = session == nil
+        self.session = session ?? {
+            let configuration = URLSessionConfiguration.default
+            configuration.timeoutIntervalForRequest = 60 * 60
+            // By default, a seventh request to a host waits until one of the others is complete,
+            // and a stream or a download of a model can take a long time.
+            configuration.httpMaximumConnectionsPerHost = 100
+            configuration.urlCache = nil
+            return URLSession(configuration: configuration)
+        }()
     }
 
-    @usableFromInline
-    static func makeDefaultSession() -> URLSession {
-        let configuration = URLSessionConfiguration.default
-        configuration.urlCache = nil
-        return URLSession(configuration: configuration)
+    deinit {
+        // A session keeps its connections open until it is invalidated.
+        // A request or a stream that is not complete keeps the client in memory.
+        if ownsSession {
+            session.finishTasksAndInvalidate()
+        }
     }
 
     enum Method: String, Hashable {

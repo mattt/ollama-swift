@@ -374,17 +374,25 @@ struct ClientTests {
     @Test
     func testCreateCopyAndDeleteModel() async throws {
         let name: Model.ID = "test-\(UUID().uuidString.lowercased())"
-        let messages: [Chat.Message] = [.user("Who are you?"), .assistant("It's-a me, Mario!")]
+        var request = Client.CreateModelRequest(name: name)
+        request.from = Live.embedModel.rawValue
+        request.system = "You are Mario."
+        request.parameters = ["temperature": 0.7]
+        request.licenses = ["First license", "Second license"]
+        request.messages = [.user("Who are you?"), .assistant("It's-a me, Mario!")]
 
         try await deleting(name) {
-            try await ollama.createModel(
-                name: name, from: Live.embedModel.rawValue, system: "You are Mario.",
-                parameters: ["temperature": 0.7], messages: messages)
+            var progress: [Client.ProgressResponse] = []
+            for try await update in ollama.createModelStream(request) {
+                progress.append(update)
+            }
+            #expect(progress.last?.status == "success")
 
             let model = try await ollama.showModel(name)
             #expect(model.system == "You are Mario.")
             #expect(model.parameters?.contains("temperature") == true)
-            #expect(model.messages == messages)
+            #expect(model.licenses?.suffix(2) == ["First license", "Second license"])
+            #expect(model.messages == request.messages)
 
             let copy: Model.ID = "\(name)-copy"
             try await deleting(copy) {
@@ -398,6 +406,46 @@ struct ClientTests {
         }
         #expect(error?.statusCode == 404)
         #expect(error?.message.contains("not found") == true)
+    }
+
+    @Test
+    func testCreateModelFromFile() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).gguf")
+        try Self.makeModelFile(architecture: "test").write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let digest = try await ollama.uploadBlob(contentsOf: file)
+        #expect(try await ollama.blobExists(digest))
+
+        let name: Model.ID = "test-\(UUID().uuidString.lowercased())"
+        var request = Client.CreateModelRequest(name: name)
+        request.files = ["model.gguf": digest]
+        try await deleting(name) {
+            try await ollama.createModel(request)
+            let model = try await ollama.showModel(name)
+            #expect(model.details.format == "gguf")
+            #expect(model.details.family == "test")
+        }
+
+        // Data that the server does not have.
+        let data = Data(UUID().uuidString.utf8)
+        let other = try await ollama.uploadBlob(data)
+        #expect(try await ollama.blobExists(other))
+    }
+
+    /// Creates a file in the GGUF format that has metadata but no tensors.
+    private static func makeModelFile(architecture: String) -> Data {
+        func bytes(_ value: some FixedWidthInteger) -> Data {
+            withUnsafeBytes(of: value.littleEndian) { Data($0) }
+        }
+        func string(_ text: String) -> Data {
+            bytes(UInt64(text.utf8.count)) + Data(text.utf8)
+        }
+        let version: UInt32 = 3
+        let numberOfTensors: UInt64 = 0
+        let numberOfKeys: UInt64 = 1
+        let stringType: UInt32 = 8
+        return Data("GGUF".utf8) + bytes(version) + bytes(numberOfTensors) + bytes(numberOfKeys)
+            + string("general.architecture") + bytes(stringType) + string(architecture)
     }
 
     @Test

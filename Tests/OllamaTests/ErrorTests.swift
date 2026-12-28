@@ -364,15 +364,22 @@ struct ErrorTests {
         { try await $0.deleteModel("llama3.2") },
         { try await $0.pullModel("llama3.2") },
         { try await $0.pushModel("llama3.2") },
+        { _ = try await $0.blobExists("sha256:1") },
+        { try await $0.uploadBlob(Data()) },
+        { try await $0.uploadBlob(contentsOf: URL(filePath: "/dev/null")) },
     ]
 
     @Test(arguments: requests.indices)
     func cancelledRequestThrowsCancellationError(index: Int) async throws {
-        let server = StubServer(.init(staysOpen: true))
+        let server = StubServer { request in
+            // The client uploads a file if the server does not have it.
+            request.method == "HEAD" && index > 6 ? .init(status: 404) : .init(staysOpen: true)
+        }
         let task = Task { try await Self.requests[index](server.client()) }
-        while server.requests.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        while server.requests.count < (index > 6 ? 2 : 1) { try await Task.sleep(for: .milliseconds(1)) }
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(server.requests.last?.method == (index > 6 ? "POST" : server.requests.first?.method))
     }
 
     @Test("A task that is already cancelled sends no request", arguments: requests.indices)
@@ -390,6 +397,18 @@ struct ErrorTests {
         _ = try await client.version()
         try await Task.sleep(for: .milliseconds(20))
         #expect(server.requests.count == 1)
+    }
+
+    @Test("A task that is already cancelled does not read the file of an upload")
+    func cancelledTaskReadsNothing() async {
+        let server = StubServer(.json(""))
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            // To open this file, or to calculate its digest, is an error.
+            try await server.client().uploadBlob(contentsOf: URL(filePath: "/missing/\(UUID())"))
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(server.requests.isEmpty)
     }
 
     @Test("A stream from a cancelled task has no objects for another task")

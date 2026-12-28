@@ -172,4 +172,13 @@ struct EndpointTests {
         #expect(try server.request().headers["User-Agent"] == "B")
     }
 
+    @Test
+    func fileIsNotUploadedAgain() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data("GGUF".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let server = StubServer(.init(status: 200))
+        _ = try await server.client().uploadBlob(contentsOf: url)
+        #expect(server.requests.map(\.method) == ["HEAD"])
+    }
 }

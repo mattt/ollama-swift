@@ -743,6 +743,20 @@ try await client.createModel(
 )
 ```
 
+Create a model from a file:
+
+```swift
+let file = URL(fileURLWithPath: "model.gguf")
+let digest = try await client.uploadBlob(contentsOf: file)
+
+var request = Client.CreateModelRequest(name: "my-model")
+request.files = [file.lastPathComponent: digest]
+
+for try await progress in client.createModelStream(request) {
+    print(progress.status)
+}
+```
+
 #### Pushing a model
 
 ```swift
@@ -810,7 +824,7 @@ do {
 
 The function `createModel(name:modelfile:path:)` is gone,
 because the server does not accept a Modelfile.
-Use `createModel(name:from:)`.
+Use `createModel(name:from:)` or `createModel(_:)`.
 
 ```swift
 // Before

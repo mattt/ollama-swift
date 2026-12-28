@@ -162,6 +162,32 @@ the stream throws a `Client.Error` with the code `.incompleteStream`.
 If the connection fails, the stream throws a `URLError`.
 If you cancel the task that reads the stream, the stream throws a `CancellationError`.
 
+#### Setting more options
+
+The function `generate(model:prompt:)` has parameters for common options.
+To use all options, create a request:
+
+```swift
+var request = Client.GenerateRequest(
+    model: "qwen2.5-coder",
+    prompt: "func add(_ a: Int, _ b: Int) -> Int {"
+)
+request.suffix = "}"  // The model writes the text between the prompt and the suffix
+request.options = ["temperature": 0]
+request.logprobs = true
+request.topLogprobs = 3
+
+let response = try await client.generate(request)
+print(response.response)
+
+for token in response.logprobs ?? [] {
+    print("\(token.token): \(exp(token.logprob).formatted(.percent))")
+}
+```
+
+Chats, embeddings, and other functions also have a request type,
+such as `Client.ChatRequest`.
+
 ### Chatting with a model
 
 Generate a chat completion:
@@ -1004,6 +1030,21 @@ default: break
 }
 ```
 
+### Chats have no `template`
+
+The server ignores a template for `/api/chat`,
+so `chat` and `chatStream` do not have the parameter `template`.
+To use your own template, call `generate`.
+
+```swift
+// Before
+let response = try await client.chat(
+    model: "llama3.2", messages: messages, template: "{{ .Prompt }}")
+
+// After
+let response = try await client.chat(model: "llama3.2", messages: messages)
+```
+
 ### `KeepAlive` uses `Duration`
 
 The type `KeepAlive.Duration` is gone, and the case `.duration` has a `Duration` value.
@@ -1093,7 +1134,7 @@ let model = Client.ListModelsResponse.Model(
 
 Some functions and initializers have more parameters or overloads.
 A reference to one of them,
-such as `Client.init(session:host:userAgent:)` or `Chat.Message.tool`,
+such as `Client.init(session:host:userAgent:)`, `client.chat`, or `Chat.Message.tool`,
 can stop compiling or have a different type, also if the reference has its labels.
 Use a closure instead:
 
@@ -1195,6 +1236,18 @@ The compiler does not find these changes:
   and `Chat.Message.Role` and `Model.Capability` are `CustomStringConvertible`.
   If you added one of these conformances, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.
+
+### Source compatibility in version 2
+
+Later 2.x releases can add these without a new major version:
+
+- Optional properties of requests and responses.
+- Constants of `Chat.Message.Role`, `Model.Capability`, `Client.Error.Code`, `Client.DoneReason`,
+  and `Think`.
+- Functions, and overloads of functions.
+
+To keep your code compatible, include a default case when you switch over these types,
+and call functions instead of storing references to them, such as `client.embed(model:input:truncate:options:)`.
 
 ## License
 

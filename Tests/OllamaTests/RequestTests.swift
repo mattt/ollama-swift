@@ -35,6 +35,35 @@ struct RequestTests {
     }
 
     @Test
+    func generate() async throws {
+        // api/types.go:66-137
+        var request = Client.GenerateRequest(model: "m", prompt: "p")
+        _ = try await server.client().generate(request)
+
+        request.suffix = "s"
+        request.images = [Self.image]
+        request.format = "json"
+        request.options = ["seed": 1, "temperature": 0.5]
+        request.system = "y"
+        request.template = "t"
+        request.context = [1, 2]
+        request.raw = true
+        request.think = .high
+        request.keepAlive = .minutes(1)
+        request.truncate = false
+        request.shift = false
+        request.logprobs = true
+        request.topLogprobs = 3
+        for try await _ in server.client().generateStream(request) {}
+
+        #expect(
+            server.requests.map(\.text) == [
+                #"{"model":"m","prompt":"p","stream":false,"raw":false}"#,
+                #"{"model":"m","prompt":"p","stream":true,"raw":true,"suffix":"s","images":["AQID"],"format":"json","options":{"seed":1,"temperature":0.5},"system":"y","template":"t","context":[1,2],"think":"high","keep_alive":"1m","truncate":false,"shift":false,"logprobs":true,"top_logprobs":3}"#,
+            ])
+    }
+
+    @Test
     func generateWithParameters() async throws {
         let client = server.client()
         _ = try await client.generate(
@@ -50,6 +79,33 @@ struct RequestTests {
                 == ["false", "true"].map {
                     #"{"model":"m","prompt":"p","stream":\#($0),"raw":true,"images":["AQID"],"format":"json","options":{"seed":1},"system":"y","template":"t","context":[1],"think":true,"keep_alive":0}"#
                 })
+    }
+
+    @Test
+    func chat() async throws {
+        // api/types.go:141-188
+        var request = Client.ChatRequest(model: "m", messages: [])
+        _ = try await server.client().chat(request)
+
+        request.messages = [.user("Hi")]
+        request.options = ["seed": 1]
+        request.format = ["type": "object"]
+        request.tools = [
+            Tool<String, String>(schema: ["name": "f"]) { $0 }
+        ]
+        request.think = false
+        request.keepAlive = .forever
+        request.truncate = true
+        request.shift = true
+        request.logprobs = true
+        request.topLogprobs = 0
+        for try await _ in server.client().chatStream(request) {}
+
+        #expect(
+            server.requests.map(\.text) == [
+                #"{"model":"m","messages":[],"stream":false}"#,
+                #"{"model":"m","messages":[{"role":"user","content":"Hi"}],"stream":true,"options":{"seed":1},"format":{"type":"object"},"tools":[{"type":"function","function":{"name":"f"}}],"think":false,"keep_alive":-1,"truncate":true,"shift":true,"logprobs":true,"top_logprobs":0}"#,
+            ])
     }
 
     @Test
@@ -94,19 +150,37 @@ struct RequestTests {
 
     @Test
     func embed() async throws {
-        // api/types.go:787-814
+        // api/types.go:787-814. The kinds of input are in server/routes.go:1158-1224.
         let client = server.client()
         _ = try await client.embed(model: "m", input: "a")
         _ = try await client.embed(model: "m", input: "")
         _ = try await client.embed(
             model: "m", inputs: ["a", "b"], truncate: false, options: ["num_ctx": 8])
 
+        var request = Client.EmbedRequest(
+            model: "m",
+            inputs: [
+                "a", .init(image: Self.image), .init(text: "b", image: Self.image, audio: Self.image),
+                .init(audio: Self.image), .init(image: Self.image, audio: Self.image), .init(text: ""),
+            ])
+        request.dimensions = 128
+        request.keepAlive = .hours(1)
+        _ = try await client.embed(request)
+
         #expect(
             server.requests.map(\.text) == [
-                #"{"model":"m","input":"a","truncate":true}"#,
-                #"{"model":"m","input":"","truncate":true}"#,
+                #"{"model":"m","input":["a"],"truncate":true}"#,
+                #"{"model":"m","input":[],"truncate":true}"#,
                 #"{"model":"m","input":["a","b"],"truncate":false,"options":{"num_ctx":8}}"#,
+                #"{"model":"m","input":["a",{"image":"AQID"},{"text":"b","image":"AQID","audio":"AQID"},{"audio":"AQID"},{"image":"AQID","audio":"AQID"},""],"truncate":true,"dimensions":128,"keep_alive":"1h"}"#,
             ])
+    }
+
+    @Test("An input requires text, an image, or audio")
+    func embedInput() {
+        // If the library has an initializer that needs no argument,
+        // this call uses that initializer, or it does not compile.
+        #expect(Client.EmbedRequest.Input().text == "no initializer in the library")
     }
 
     @Test
@@ -126,7 +200,20 @@ struct RequestTests {
     func show() async throws {
         // api/types.go:929-943
         _ = try await server.client().showModel("m")
+        var request = Client.ShowModelRequest(model: "m")
+        request.verbose = true
+        _ = try await server.client().showModel(request)
 
-        #expect(try server.request().text == #"{"model":"m"}"#)
+        #expect(server.requests.map(\.text) == [#"{"model":"m"}"#, #"{"model":"m","verbose":true}"#])
+    }
+}
+
+extension Client.EmbedRequest.Input {
+    /// The initializer that `Input()` finds if the library has none for this call.
+    ///
+    /// Without its parameter, this initializer would hide an `init()` of the library.
+    @_disfavoredOverload
+    fileprivate init(missing: Void = ()) {
+        self.init(text: "no initializer in the library")
     }
 }

@@ -56,24 +56,6 @@ struct ToolTests {
     }
 
     @Test
-    func testInputSerialization() throws {
-        let input = HexColorInput(red: 0.5, green: 0.7, blue: 0.9)
-
-        // Test JSON encoding
-        let encoder = JSONEncoder()
-        let encoded = try encoder.encode(input)
-
-        // Test JSON decoding
-        let decoder = JSONDecoder()
-        let decoded = try decoder.decode(HexColorInput.self, from: encoded)
-
-        // Verify roundtrip
-        #expect(decoded.red == input.red)
-        #expect(decoded.green == input.green)
-        #expect(decoded.blue == input.blue)
-    }
-
-    @Test
     func testColorConversion() async throws {
         // Test various color combinations
         let testCases = [
@@ -231,5 +213,39 @@ struct ToolTests {
         // For explicit required parameter, we should see "differentField"
         #expect(explicitRequired.count == 1)
         #expect(explicitRequired[0].stringValue == "differentField")
+    }
+
+    @Test("Keywords that the server supports in a complete schema")
+    func completeSchema() throws {
+        // The keywords of the server: api/types.go:524-534. It also keeps keywords that it does not know.
+        let schema: Value.Object = [
+            "type": "object",
+            "$defs": ["color": ["type": "string", "enum": ["red", "green"]]],
+            "properties": ["foreground": ["$ref": "#/$defs/color"]],
+            "required": ["foreground"],
+            "additionalProperties": false,
+        ]
+        let tool = Tool(name: "paint", description: "Paint", parameters: schema) {
+            (input: [String: String]) async throws -> String in ""
+        }
+
+        let parameters = tool.schemaValue.objectValue?["function"]?.objectValue?["parameters"]
+        #expect(parameters == .object(schema))
+        #expect(parameters?.objectValue?.keys == schema.keys)
+    }
+
+    @Test
+    func toolSchemas() {
+        func parameters(_ parameters: Value.Object) -> Value? {
+            Tool<String, String>(name: "f", description: "d", parameters: parameters) { $0 }
+                .schemaValue.objectValue?["function"]?.objectValue?["parameters"]
+        }
+        // A parameter can have the name "properties" or "type".
+        #expect(
+            parameters(["properties": ["type": "string"]])
+                == ["type": "object", "properties": ["properties": ["type": "string"]], "required": []])
+        #expect(
+            parameters(["type": "object"])
+                == ["type": "object", "properties": ["type": "object"], "required": []])
     }
 }

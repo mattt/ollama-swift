@@ -428,50 +428,10 @@ let weatherTool = Tool<WeatherInput, WeatherOutput>(
 }
 ```
 
-> [!IMPORTANT]
-> In version 1.3.0 and later,
-> the `parameters` argument should contain only the properties object,
-> not the full JSON schema of the tool.
->
-> For backward compatibility,
-> passing a full schema in the `parameters` argument
-> (with `"type"`, `"properties"`, and `"required"` fields)
-> is still supported but deprecated and will emit a warning in debug builds.
->
-> <details>
-> <summary>Click to see code examples of old vs. new format</summary>
->
-> ```swift
-> // ✅ New format
-> let weatherTool = Tool<WeatherInput, WeatherOutput>(
->     name: "get_current_weather",
->     description: "Get the current weather for a city",
->     parameters: [
->         "city": [
->             "type": "string",
->             "description": "The city to get weather for"
->         ]
->     ],
->     required: ["city"]
-> ) { /* implementation */ }
->
-> // ❌ Deprecated format (still works but not recommended)
-> let weatherTool = Tool<WeatherInput, WeatherOutput>(
->     name: "get_current_weather",
->     description: "Get the current weather for a city",
->     parameters: [
->         "type": "object",
->         "properties": [
->             "city": [
->                 "type": "string",
->                 "description": "The city to get weather for"
->             ]
->         ],
->         "required": ["city"]
->     ]
-> ) { /* implementation */ }
-> ```
-> </details>
+The `parameters` argument has the [JSON Schema](https://json-schema.org) of each parameter,
+and the client keeps their order.
+To use other keywords, such as `$defs`,
+pass a complete schema that has `"type": "object"` and `"properties"`.
 
 The arguments of a tool call are JSON values.
 A whole number outside the range of `Int` becomes a `Double`, which has a precision of 15 to 17 digits,
@@ -1062,6 +1022,8 @@ The compiler does not find these changes:
 - **Text that looks like a data URL stays text.**
   A string such as `data:text/plain;base64,SGk=` in a response is a `Value.string`, not a `Value.data`.
   The property `dataValue` decodes it.
+- **A complete schema for a tool keeps all of its keywords.**
+  If the `parameters` of a `Tool` are a complete JSON Schema, version 1 removed keywords such as `$defs`.
 - **`Client.Error` is a `LocalizedError`.**
   If you added this conformance, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.

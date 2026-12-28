@@ -82,33 +82,35 @@ public struct Tool<Input: Codable, Output: Codable>: ToolProtocol {
 
     /// Creates a new tool with the given name, description, and implementation.
     ///
-    /// - Parameters:
-    ///   - name: The name of the tool
-    ///   - description: A description of what the tool does
-    ///   - parameters: A JSON Schema for the tool's parameters
-    ///   - required: The required parameters of the tool.
-    ///               If not provided, all parameters are optional.
-    ///   - implementation: The function that implements the tool's behavior
-    /// - Returns: A new Tool instance
-    /// - Example:
     /// ```swift
     /// let weatherTool = Tool(
     ///     name: "get_current_weather",
     ///     description: "Get the current weather for a location",
     ///     parameters: [
-    ///         "type": "object",
-    ///         "properties": [
-    ///             "location": [
-    ///                 "type": "string",
-    ///                 "description": "The location to get the weather for"
-    ///             ]
-    ///         ],
-    ///         "required": ["location"]
-    ///     ]
+    ///         "location": [
+    ///             "type": "string",
+    ///             "description": "The location to get the weather for"
+    ///         ]
+    ///     ],
+    ///     required: ["location"]
     /// ) { (input: WeatherInput) async throws -> WeatherOutput in
     ///     // Implementation here
     /// }
     /// ```
+    ///
+    /// Many models read the parameters in the order that you give them.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the tool
+    ///   - description: A description of what the tool does
+    ///   - parameters: The JSON Schema of each parameter, by the name of the parameter.
+    ///     To use other keywords, such as `$defs`, pass a complete JSON Schema
+    ///     that has the type `object` and `properties`.
+    ///   - required: The required parameters of the tool.
+    ///               If not provided, all parameters are optional,
+    ///               unless `parameters` is a complete JSON Schema with a `required` list.
+    ///   - implementation: The function that implements the tool's behavior
+    /// - Returns: A new Tool instance
     public init(
         name: String,
         description: String,
@@ -116,44 +118,22 @@ public struct Tool<Input: Codable, Output: Codable>: ToolProtocol {
         required: [String] = [],
         implementation: @Sendable @escaping (Input) async throws -> Output
     ) {
-        var propertiesObject = parameters
-        var requiredParams = required
-
-        // Check if the user passed a full schema and extract properties and required fields
-        if case .string("object") = parameters["type"],
-            case .object(let props) = parameters["properties"]
-        {
-
-            #if DEBUG
-                print(
-                    "Warning: You're passing a full JSON schema to the 'parameters' argument. "
-                        + "This usage is deprecated. Pass only the properties object instead.")
-            #endif
-
-            propertiesObject = props
-
-            // If required field exists in the parameters and no required array was explicitly passed
-            if required.isEmpty,
-                case .array(let reqArray) = parameters["required"]
-            {
-                requiredParams = reqArray.compactMap { value in
-                    if case .string(let str) = value {
-                        return str
-                    }
-                    return nil
-                }
-            }
+        var schema: Value.Object
+        if parameters["type"] == "object", parameters["properties"]?.objectValue != nil {
+            // The parameters are a complete JSON Schema.
+            schema = parameters
+        } else {
+            schema = ["type": "object", "properties": .object(parameters)]
+        }
+        if !required.isEmpty || schema["required"] == nil {
+            schema["required"] = .array(required.map { .string($0) })
         }
 
         self.init(
             schema: [
                 "name": .string(name),
                 "description": .string(description),
-                "parameters": .object([
-                    "type": .string("object"),
-                    "properties": .object(propertiesObject),
-                    "required": .array(requiredParams.map { .string($0) }),
-                ]),
+                "parameters": .object(schema),
             ],
             implementation: implementation
         )

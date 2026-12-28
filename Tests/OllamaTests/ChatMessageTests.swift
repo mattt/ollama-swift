@@ -160,9 +160,23 @@ struct ChatMessageTests {
         #expect(message.toolName == "capture")
     }
 
+    @Test
+    func toolCallsWithoutContent() throws {
+        // docs/capabilities/tool-calling.mdx:225-250, with one of the calls
+        let json = """
+            {"role":"assistant","tool_calls":[{"type":"function","function":{"index":0,"name":"get_temperature","arguments":{"city":"New York"}}}]}
+            """
+        let message = try JSONDecoder().decode(Chat.Message.self, from: Data(json.utf8))
+
+        #expect(message.content == "")
+        #expect(message.toolCalls?.first?.function.name == "get_temperature")
+    }
+
     @Test("Names in text do not show the type")
     func descriptions() {
         #expect("\(Chat.Message.Role.user)" == "user")
         #expect("\(Chat.Message.Role(rawValue: "developer"))" == "developer")
+        #expect("\(Client.DoneReason.stop)" == "stop")
+        #expect("\(Model.Capability.tools)" == "tools")
     }
 }

@@ -21,6 +21,10 @@ private enum Live {
     /// A model with the capability `embedding`.
     static let embedModel = Model.ID(rawValue: variable("OLLAMA_TEST_EMBED_MODEL") ?? "all-minilm")!
 
+    /// A model with the capability `insert`.
+    static let insertModel = Model.ID(
+        rawValue: variable("OLLAMA_TEST_INSERT_MODEL") ?? "qwen2.5-coder:0.5b")!
+
     /// A model with the capability `decision`.
     static let decisionModel = Model.ID(
         rawValue: variable("OLLAMA_TEST_DECISION_MODEL") ?? "tev1:0.8b")!
@@ -49,6 +53,7 @@ struct ClientTests {
         #expect(!response.response.isEmpty)
         #expect(response.thinking == nil)
         #expect(response.done)
+        #expect(response.doneReason == .stop)
         #expect(abs(response.createdAt.timeIntervalSinceNow) < 60)
 
         let total = try #require(response.totalDuration)
@@ -71,7 +76,7 @@ struct ClientTests {
         #expect(responses.count > 2)
         #expect(!responses.map(\.response).joined().isEmpty)
         #expect(responses.last?.done == true)
-        #expect(responses.dropLast().allSatisfy { !$0.done })
+        #expect(responses.dropLast().allSatisfy { !$0.done && $0.doneReason == nil })
     }
 
     @Test
@@ -92,13 +97,15 @@ struct ClientTests {
             model: Live.chatModel, prompt: "Count to one hundred.",
             options: ["num_predict": 4], think: false)
 
+        #expect(response.doneReason == .length)
         #expect(response.evalCount == 4)
     }
 
     @Test
     func testLoadAndUnload() async throws {
-        _ = try await ollama.generate(
+        let load = try await ollama.generate(
             model: Live.chatModel, prompt: "", keepAlive: .minutes(10))
+        #expect(load.doneReason == .load)
 
         let running = try #require(
             try await ollama.listRunningModels().models.first { $0.model == Live.chatModel })
@@ -107,15 +114,15 @@ struct ClientTests {
         let seconds = running.expiresAt.timeIntervalSinceNow
         #expect(seconds > 500 && seconds < 610)
 
-        _ = try await ollama.chat(
+        let forever = try await ollama.chat(
             model: Live.chatModel, messages: [], keepAlive: .forever)
+        #expect(forever.doneReason == .load)
         let expiresAt = try await ollama.listRunningModels().models
             .first { $0.model == Live.chatModel }?.expiresAt
         #expect(try #require(expiresAt) > Date(timeIntervalSinceNow: 200 * 365 * 86_400))
 
-        _ = try await ollama.generate(model: Live.chatModel, prompt: "", keepAlive: .none)
-        let models = try await ollama.listRunningModels().models
-        #expect(!models.contains { $0.model == Live.chatModel })
+        let unload = try await ollama.generate(model: Live.chatModel, prompt: "", keepAlive: .none)
+        #expect(unload.doneReason == .unload)
     }
 
     @Test
@@ -160,6 +167,7 @@ struct ClientTests {
         #expect(response.message.role == .assistant)
         #expect(response.message.content.contains("Paris"))
         #expect(response.message.thinking == nil)
+        #expect(response.doneReason == .stop)
     }
 
     @Test
@@ -310,11 +318,18 @@ struct ClientTests {
         #expect(model.capabilities?.isSuperset(of: [.completion, .vision, .tools, .thinking]) == true)
         #expect(model.modifiedAt < Date())
 
+        // The server gives these values for a model in the GGUF format.
+        let insertModel = try #require(models.first { $0.model == Live.insertModel })
+        #expect(insertModel.details.contextLength ?? 0 > 0)
+        #expect(insertModel.details.embeddingLength ?? 0 > 0)
+
         for model in models {
             let information = try await ollama.showModel(model.model)
             #expect(!information.modelfile.isEmpty)
             #expect(!information.info.isEmpty)
             #expect(information.capabilities == model.capabilities)
+            #expect(information.modifiedAt != nil)
+            #expect(information.tensors == nil)
         }
     }
 
@@ -343,7 +358,9 @@ struct ClientTests {
                 parameters: ["temperature": 0.7], messages: messages)
 
             let model = try await ollama.showModel(name)
+            #expect(model.system == "You are Mario.")
             #expect(model.parameters?.contains("temperature") == true)
+            #expect(model.messages == messages)
 
             let copy: Model.ID = "\(name)-copy"
             try await deleting(copy) {

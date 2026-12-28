@@ -150,15 +150,29 @@ public enum Model {
         /// The parent model, if this model is derived from another.
         public var parentModel: String?
 
+        /// The maximum context length of the model, if reported by the server.
+        ///
+        /// A list of models has this value. The response of `showModel` has it in ``Client/ShowModelResponse/info``.
+        public var contextLength: Int?
+
+        /// The length of the embedding vectors of the model, if reported by the server.
+        ///
+        /// A list of models has this value. The response of `showModel` has it in ``Client/ShowModelResponse/info``.
+        public var embeddingLength: Int?
+
         /// Coding keys for mapping JSON keys to struct properties.
-        enum CodingKeys: String, CodingKey {
+        private enum CodingKeys: String, CodingKey {
             case format, family, families
             case parameterSize = "parameter_size"
             case quantizationLevel = "quantization_level"
             case parentModel = "parent_model"
+            case contextLength = "context_length"
+            case embeddingLength = "embedding_length"
         }
 
         /// Creates a model details object.
+        ///
+        /// Set the other properties after you create the object.
         ///
         /// - Parameters:
         ///   - format: The format of the model file (e.g., "gguf").
@@ -186,7 +200,7 @@ public enum Model {
 
     /// Represents a capability that a model may support.
     public struct Capability: Hashable, Comparable, RawRepresentable, Sendable, Codable,
-        ExpressibleByStringLiteral
+        ExpressibleByStringLiteral, CustomStringConvertible
     {
         public typealias RawValue = String
 
@@ -195,6 +209,8 @@ public enum Model {
         public init(rawValue: String) {
             self.rawValue = rawValue
         }
+
+        public var description: String { rawValue }
 
         public init(stringLiteral value: StringLiteralType) {
             self.init(rawValue: value)
@@ -232,5 +248,17 @@ public enum Model {
 
         /// The ability to provide thinking/reasoning steps in the output.
         public static let thinking: Capability = "thinking"
+
+        /// The ability to generate images.
+        public static let image: Capability = "image"
+
+        /// The ability to process and understand audio inputs.
+        public static let audio: Capability = "audio"
+
+        /// The ability to answer System One questions.
+        public static let decision: Capability = "decision"
+
+        /// The ability to generate speech.
+        public static let speech: Capability = "speech"
     }
 }

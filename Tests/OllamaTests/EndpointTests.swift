@@ -22,9 +22,7 @@ struct EndpointTests {
                 return .json(
                     #"{"model":"m","created_at":"2023-08-04T19:22:45Z","message":{"role":"assistant","content":""},"done":true}"#)
             case "/api/embed": return .json(#"{"model":"m","embeddings":[]}"#)
-            case "/api/show":
-                return .json(
-                    #"{"modelfile":"","template":"","details":\#(Self.detailsJSON),"model_info":{},"capabilities":[]}"#)
+            case "/api/show": return .json(#"{"details":\#(Self.detailsJSON)}"#)
             case "/v1/systemone":
                 return .json(#"{"model":"m","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}"#)
             default: return .json(#"{"status":"success"}"#)

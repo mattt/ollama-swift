@@ -248,7 +248,8 @@ extension Chat.Message: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
         role = try container.decode(Role.self, forKey: .role)
-        content = try container.decode(String.self, forKey: .content)
+        // A message with only tool calls can have no content.
+        content = try container.decodeIfPresent(String.self, forKey: .content) ?? ""
         images = try container.decodeIfPresent([Data].self, forKey: .images)
         toolCalls = try container.decodeIfPresent([ToolCall].self, forKey: .toolCalls)
         thinking = try container.decodeIfPresent(String.self, forKey: .thinking)

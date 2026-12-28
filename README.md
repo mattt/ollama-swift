@@ -308,6 +308,7 @@ let response = try await client.chat(
 Many models generate the properties in the order of the schema,
 so you can put a property with the reasons before the property with the answer.
 In a chat, a model that uses the template of its GGUF file generates them in alphabetical order.
+For such a model, the property `templateSource` of `showModel(_:)` is `gguf_chat_template`.
 The format parameter works with both `chat` and `generate` methods.
 
 ### Using Thinking Models
@@ -1131,7 +1132,7 @@ The compiler does not find these changes:
   Version 2 reads responses that version 1 saved. Use the default key strategies for both.
 - **Types have more conformances.**
   All responses are `Hashable` and `Codable`, `Client.Error` is a `LocalizedError`,
-  and `Chat.Message.Role` is `CustomStringConvertible`.
+  and `Chat.Message.Role` and `Model.Capability` are `CustomStringConvertible`.
   If you added one of these conformances, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.
 

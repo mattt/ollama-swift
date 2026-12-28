@@ -49,6 +49,40 @@ The client appends the path of each endpoint to the host,
 so a server behind a proxy can have a base path, such as `https://example.com/ollama`.
 Do not include `/api`.
 
+#### Using Ollama's cloud
+
+A local server that is signed in to Ollama can run
+[cloud models](https://docs.ollama.com/cloud).
+Use the cloud name of the model, such as `gemma4:cloud`.
+To send requests directly to `ollama.com`,
+add an [API key](https://ollama.com/settings/keys) to the headers of the client:
+
+```swift
+let cloud = Client(
+    host: URL(string: "https://ollama.com")!,
+    headers: ["Authorization": "Bearer \(apiKey)"]
+)
+
+let response = try await cloud.chat(
+    model: "gpt-oss:120b",
+    messages: [.user("Why is the sky blue?")]
+)
+print(response.message.content)
+```
+
+The client sends these headers only to its host.
+If a server redirects a request to a different scheme, host, or port, the client removes the headers.
+If you use your own `URLSession`, do not put a key in its `httpAdditionalHeaders`,
+because `URLSession` sends them to each address.
+The text of an error from the client does not repeat a key from these headers.
+The client finds a key by the end of the name of its header or cookie,
+such as `Authorization`, `X-API-Key`, or `session`.
+The key is then the complete value, or the text after the name of a scheme, such as `Bearer`.
+In other headers and cookies, a key is a text of 16 or more characters
+that has letters and digits, but no separator, such as a space or a colon.
+Headers that describe a request, such as `Accept` and `User-Agent`, have no keys.
+The properties `response` and `signInURL` of an error contain what the server sent.
+
 ### Handling errors
 
 If the server reports an error, the client throws a `Client.Error`
@@ -878,6 +912,12 @@ extension Client {
 The properties `totalDuration`, `loadDuration`, and `promptEvalCount` are now optional,
 because the server omits them when they are zero.
 
+### Changes to initializers and references
+
+`Client.init` has one more parameter.
+A reference to it, such as `Client.init(session:host:userAgent:)`, does not compile.
+Use a closure instead.
+
 ### Changes in behavior
 
 The compiler does not find these changes:
@@ -903,6 +943,19 @@ The compiler does not find these changes:
 - **Cancelled requests throw a `CancellationError`.**
   Before, a cancelled request threw a `URLError`, and a cancelled stream ended without an error.
   If the task is already cancelled, the client sends nothing.
+- **A request with a body stays at its origin.**
+  If a server redirects such a request to a different scheme, host, or port with the status 307 or 308,
+  the client throws an error that contains the new address.
+  For `copyModel` and `deleteModel`, it also throws this error for the status 301, 302, or 303.
+  At the same origin, these two functions follow a redirect
+  only if it keeps the method and the endpoint, such as `/api/delete`.
+  The part of the path before the endpoint can change.
+  Use the part of the address before `/api` as the host.
+  A redirect from `http` to `https` continues to work if the host is the same and has the default ports.
+- **A `userAgent` that is not valid stops each request.**
+  If it contains a line break or a character that is not in Latin-1,
+  the client throws an error with the code `.invalidRequest`.
+  Before, `URLSession` cut or removed the value.
 - **The client waits longer.**
   The default session waits for data for up to one hour. Before, it stopped after 60 seconds,
   which was too short to load a large model.

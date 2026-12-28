@@ -89,4 +89,14 @@ struct EndpointTests {
         let probe: Probe = try await StubServer(.json("{}")).client().fetch(.get, "/api/version")
         #expect(!probe.isMain)
     }
+
+    @Test
+    func configuration() async throws {
+        #expect(Client.defaultHost.absoluteString == "http://localhost:11434")
+
+        let server = StubServer(.json(#"{"models":[]}"#))
+        _ = try await server.client(userAgent: "A", headers: ["User-Agent": "B"]).listModels()
+        #expect(try server.request().headers["User-Agent"] == "B")
+    }
+
 }

@@ -12,6 +12,15 @@ import Foundation
 /// A client is safe to use from any task or actor.
 /// Requests are encoded and responses are decoded outside the main actor.
 ///
+/// If a server redirects a request to another origin, which is a different scheme, host, or port,
+/// the client does not send its ``headers`` or the body of a request there.
+/// It thus does not follow a redirect that keeps the method and the body,
+/// such as one with the status 307 or 308,
+/// unless the redirect only changes `http` to `https` and both addresses have the default ports.
+/// A copy and a deletion follow a redirect only if it keeps the method and the endpoint,
+/// such as `/api/delete`. The part of the path before the endpoint can change.
+/// `URLSession` removes the header `Authorization` after each redirect.
+///
 /// - SeeAlso: [Ollama API Documentation](https://docs.ollama.com/api)
 public final class Client: Sendable {
     /// The default host URL for the Ollama API.
@@ -30,27 +39,55 @@ public final class Client: Sendable {
     /// The value for the `User-Agent` header sent in requests, if any.
     public let userAgent: String?
 
+    /// Additional headers sent in requests, by name.
+    ///
+    /// The text of an error does not repeat a key in these headers, see ``Error``.
+    ///
+    /// For a model with a cloud name, such as `gemma4:cloud`,
+    /// an Ollama server forwards these headers to `ollama.com`,
+    /// except for `Authorization`, which it replaces.
+    public let headers: [String: String]
+
     /// The underlying client session.
     ///
     /// Requests skip the URL cache of the session.
     let session: URLSession
 
+    /// The delegate of each task of the session.
+    private let taskDelegate: TaskDelegate
+
     /// Whether the client created the session.
     private let ownsSession: Bool
 
-    /// Creates a client with the specified session, host, and user agent.
+    /// Creates a client with the specified session, host, user agent, and headers.
+    ///
+    /// To send requests directly to Ollama's cloud,
+    /// use the host `https://ollama.com` and an [API key](https://ollama.com/settings/keys):
+    ///
+    /// ```swift
+    /// let client = Client(
+    ///     host: URL(string: "https://ollama.com")!,
+    ///     headers: ["Authorization": "Bearer \(apiKey)"]
+    /// )
+    /// ```
     ///
     /// - Parameters:
     ///   - session: The underlying client session.
     ///     If you do not provide one, the client creates a session that waits up to one hour for data,
     ///     because the server sends nothing while it loads a model
     ///     or generates a response that is not streamed.
+    ///     `URLSession` sends the `httpAdditionalHeaders` of a session to each address, also after a redirect,
+    ///     so use `headers` for a key.
     ///   - host: The host URL to use for requests. Do not include `/api`.
     ///   - userAgent: The value for the `User-Agent` header sent in requests, if any. Defaults to `nil`.
+    ///   - headers: Additional headers to send in requests, by name. These replace the client's own headers,
+    ///     but the client adds `no-store` to `Cache-Control`.
+    ///     If a value contains a line break, or a character that is not in Latin-1, each request throws an error.
     public init(
         session: URLSession? = nil,
         host: URL,
-        userAgent: String? = nil
+        userAgent: String? = nil,
+        headers: [String: String] = [:]
     ) {
         var host = host
         if !host.path.hasSuffix("/") {
@@ -59,6 +96,8 @@ public final class Client: Sendable {
 
         self.host = host
         self.userAgent = userAgent
+        self.headers = headers
+        self.taskDelegate = TaskDelegate(headers: headers, host: host)
         self.ownsSession = session == nil
         self.session = session ?? {
             let configuration = URLSessionConfiguration.default
@@ -110,18 +149,18 @@ public final class Client: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: taskDelegate)
         } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
             throw CancellationError()
         }
         let httpResponse = try validateResponse(response)
 
         guard (200..<300).contains(httpResponse.statusCode) else {
-            throw Error(body: data, response: httpResponse)
+            throw redacted(Error(body: data, response: httpResponse))
         }
         // The server can find an error after it sent the status 200.
         if let error = Error(errorObject: data, response: httpResponse) {
-            throw error
+            throw redacted(error)
         }
         return (data, httpResponse)
     }
@@ -150,8 +189,18 @@ public final class Client: Sendable {
             decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
             return try decoder.decode(type, from: data)
         } catch {
-            throw Error(decodingError: error, response: response)
+            throw redacted(Error(decodingError: error, response: response))
         }
+    }
+
+    /// Removes the keys of the client and of its session from the text of an error,
+    /// because a server can repeat a header in its response.
+    private func redacted(_ error: Error) -> Error {
+        var sessionHeaders: [String: String] = [:]
+        for case let (name as String, value as String) in session.configuration.httpAdditionalHeaders ?? [:] {
+            sessionHeaders[name] = value
+        }
+        return error.redacting(Self.secrets(in: headers) + Self.secrets(in: sessionHeaders))
     }
 
     /// Sends a request and decodes each line of the response as one object.
@@ -178,7 +227,7 @@ public final class Client: Sendable {
                 do {
                     let request = try createRequest(method, path, params: params())
                     try Task.checkCancellation()
-                    let (bytes, response) = try await session.bytes(for: request)
+                    let (bytes, response) = try await session.bytes(for: request, delegate: taskDelegate)
                     let httpResponse = try validateResponse(response)
 
                     guard (200..<300).contains(httpResponse.statusCode) else {
@@ -186,14 +235,14 @@ public final class Client: Sendable {
                         for try await byte in bytes.prefix(Self.maximumErrorLength) {
                             body.append(byte)
                         }
-                        throw Error(body: body, response: httpResponse)
+                        throw redacted(Error(body: body, response: httpResponse))
                     }
 
                     var isComplete = false
                     func yield(_ line: Data) throws {
                         // An error can come with the fields of a normal object.
                         if let error = Error(errorObject: line, response: httpResponse) {
-                            throw error
+                            throw redacted(error)
                         }
                         let object = try decode(T.self, from: line, response: httpResponse)
                         isComplete = isLast(object)
@@ -260,6 +309,18 @@ public final class Client: Sendable {
         _ path: String,
         params: [String: Value]? = nil
     ) throws -> URLRequest {
+        // `URLSession` drops a value with a line break, and it cuts a value at a character
+        // that is not in Latin-1. It does not report an error.
+        // For example, an API key from a file can end with a line break or start with a byte order mark.
+        let values = headers.merging(["User-Agent": userAgent ?? ""]) { value, _ in value }
+        for (name, value) in values
+        where value.contains(where: \.isNewline) || value.unicodeScalars.contains(where: { $0.value > 0xFF })
+        {
+            throw Error(
+                .invalidRequest,
+                message: "The value of the header \(name) contains a line break or a character outside Latin-1.")
+        }
+
         var urlComponents = URLComponents(
             url: host.appending(path: path), resolvingAgainstBaseURL: true)
 
@@ -294,18 +355,16 @@ public final class Client: Sendable {
         var request: URLRequest = URLRequest(url: url)
         request.httpMethod = method.rawValue
 
-        // Skip the URL cache, also if the caller's session has one.
-        // The header prevents the storage of the request, the response, and a permanent redirect.
-        // The policy prevents the use and the update of an existing entry.
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         if let httpBody {
             request.httpBody = httpBody
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        request.skipCache()
 
         return request
     }

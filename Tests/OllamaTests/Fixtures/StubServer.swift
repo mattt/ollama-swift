@@ -69,8 +69,16 @@ final class StubServer: @unchecked Sendable {
     }
 
     /// Creates a client that sends its requests to this server.
-    func client(path: String = "", userAgent: String? = nil) -> Client {
-        Client(session: session, host: URL(string: host.absoluteString + path)!, userAgent: userAgent)
+    func client(
+        path: String = "", userAgent: String? = nil, headers: [String: String] = [:],
+        sessionHeaders: [String: String] = [:]
+    ) -> Client {
+        let configuration = session.configuration
+        configuration.httpAdditionalHeaders = sessionHeaders
+        let session = sessionHeaders.isEmpty ? session : URLSession(configuration: configuration)
+        return Client(
+            session: session, host: URL(string: host.absoluteString + path)!, userAgent: userAgent,
+            headers: headers)
     }
 
     /// The requests that the server received, oldest first.

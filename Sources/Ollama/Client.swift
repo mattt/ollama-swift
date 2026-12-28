@@ -560,7 +560,7 @@ extension Client {
     ///   - template: The prompt template to use (overrides what is defined in the Modelfile).
     ///   - context: The context parameter returned from a previous request to keep a short conversational memory.
     ///   - raw: If true, no formatting will be applied to the prompt.
-    ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
+    ///   - think: Whether the model thinks before it responds, or a level of thinking. Requires thinking support from the model. Defaults to `nil`, which uses the default of the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: A `GenerateResponse` containing the generated text and additional information.
     /// - Throws: An error if the request fails or the response cannot be decoded.
@@ -574,7 +574,7 @@ extension Client {
         template: String? = nil,
         context: [Int]? = nil,
         raw: Bool = false,
-        think: Bool? = nil,
+        think: Think? = nil,
         keepAlive: KeepAlive = .default
     ) async throws -> GenerateResponse {
         let params = createGenerateParams(
@@ -606,7 +606,7 @@ extension Client {
     ///   - template: The prompt template to use (overrides what is defined in the Modelfile).
     ///   - context: The context parameter returned from a previous request to keep a short conversational memory.
     ///   - raw: If true, no formatting will be applied to the prompt.
-    ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
+    ///   - think: Whether the model thinks before it responds, or a level of thinking. Requires thinking support from the model. Defaults to `nil`, which uses the default of the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: An async throwing stream of `GenerateResponse` objects containing generated text chunks and additional information.
     ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
@@ -623,7 +623,7 @@ extension Client {
         template: String? = nil,
         context: [Int]? = nil,
         raw: Bool = false,
-        think: Bool? = nil,
+        think: Think? = nil,
         keepAlive: KeepAlive = .default
     ) -> ResponseStream<GenerateResponse> {
         fetchStream(
@@ -655,7 +655,7 @@ extension Client {
         template: String?,
         context: [Int]?,
         raw: Bool,
-        think: Bool?,
+        think: Think?,
         keepAlive: KeepAlive,
         stream: Bool
     ) -> Value.Object {
@@ -685,7 +685,7 @@ extension Client {
             params["context"] = .array(context.map { .int($0) })
         }
         if let think = think {
-            params["think"] = .bool(think)
+            params["think"] = think.requestValue
         }
         if let keepAliveValue = keepAlive.value {
             params["keep_alive"] = keepAliveValue
@@ -799,7 +799,7 @@ extension Client {
     ///   - template: The prompt template to use (overrides what is defined in the Modelfile).
     ///   - format: Optional format specification. Can be either a string ("json") or a JSON schema to constrain the model's output.
     ///   - tools: Optional array of tools that can be called by the model.
-    ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
+    ///   - think: Whether the model thinks before it responds, or a level of thinking. Requires thinking support from the model. Defaults to `nil`, which uses the default of the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: A `ChatResponse` containing the generated message and additional information.
     /// - Throws: An error if the request fails or the response cannot be decoded.
@@ -810,7 +810,7 @@ extension Client {
         template: String? = nil,
         format: Value? = nil,
         tools: [any ToolProtocol]? = nil,
-        think: Bool? = nil,
+        think: Think? = nil,
         keepAlive: KeepAlive = .default
     ) async throws -> ChatResponse {
         let params = try createChatParams(
@@ -836,7 +836,7 @@ extension Client {
     ///   - template: The prompt template to use (overrides what is defined in the Modelfile).
     ///   - format: Optional format specification. Can be either a string ("json") or a JSON schema to constrain the model's output.
     ///   - tools: Optional array of tools that can be called by the model.
-    ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
+    ///   - think: Whether the model thinks before it responds, or a level of thinking. Requires thinking support from the model. Defaults to `nil`, which uses the default of the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: An async throwing stream of `ChatResponse` objects containing generated message chunks and additional information.
     ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
@@ -850,7 +850,7 @@ extension Client {
         template: String? = nil,
         format: Value? = nil,
         tools: [any ToolProtocol]? = nil,
-        think: Bool? = nil,
+        think: Think? = nil,
         keepAlive: KeepAlive = .default
     ) -> ResponseStream<ChatResponse> {
         fetchStream(
@@ -876,7 +876,7 @@ extension Client {
         template: String?,
         format: Value?,
         tools: [any ToolProtocol]?,
-        think: Bool?,
+        think: Think?,
         keepAlive: KeepAlive,
         stream: Bool
     ) throws -> Value.Object {
@@ -903,7 +903,7 @@ extension Client {
         }
 
         if let think = think {
-            params["think"] = .bool(think)
+            params["think"] = think.requestValue
         }
 
         if let keepAliveValue = keepAlive.value {
@@ -1631,6 +1631,10 @@ extension Client {
         /// Model capabilities (e.g., `"completion"`, `"vision"`).
         public var capabilities: Set<Model.Capability>
 
+        /// The values that the model accepts for `think`,
+        /// or `nil` if the server does not know them.
+        public var thinking: Model.Thinking?
+
         /// The voices of a speech model, if any.
         public var voices: [String]?
 
@@ -1665,6 +1669,7 @@ extension Client {
             case projectorInfo = "projector_info"
             case tensors
             case capabilities
+            case thinking
             case voices
             case remoteModel = "remote_model"
             case remoteHost = "remote_host"
@@ -1729,6 +1734,7 @@ extension Client {
             projectorInfo = try container.decodeIfPresent(
                 [String: Value].self, forKey: .projectorInfo)
             tensors = try container.decodeIfPresent([Tensor].self, forKey: .tensors)
+            thinking = try container.decodeIfPresent(Model.Thinking.self, forKey: .thinking)
             voices = try container.decodeIfPresent([String].self, forKey: .voices)
             remoteModel = try container.decodeIfPresent(String.self, forKey: .remoteModel)
             remoteHost = try container.decodeIfPresent(String.self, forKey: .remoteHost)

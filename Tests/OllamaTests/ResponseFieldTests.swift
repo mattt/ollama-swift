@@ -119,7 +119,7 @@ struct ResponseFieldTests {
 
     @Test("The documented response, which has no Modelfile and no template")
     func documentedShowResponse() throws {
-        // docs/openapi.yaml:3935-3995, without `thinking` and with a part of model_info
+        // docs/openapi.yaml:3935-3995, with a part of model_info
         let response = try decode(
             Client.ShowModelResponse.self,
             """
@@ -127,6 +127,7 @@ struct ResponseFieldTests {
               "parameters": "temperature 0.7\\nnum_ctx 2048",
               "license": "Gemma Terms of Use", "licenses": ["Gemma Terms of Use"],
               "capabilities": ["completion", "thinking", "vision"],
+              "thinking": {"values": [false, true], "default": true},
               "modified_at": "2025-08-14T15:49:43.634137516-07:00",
               "details": {
                 "parent_model": "", "format": "gguf", "family": "gemma4", "families": ["gemma4"],
@@ -139,6 +140,7 @@ struct ResponseFieldTests {
         #expect(response.modelfile == "")
         #expect(response.template == "")
         #expect(response.licenses == ["Gemma Terms of Use"])
+        #expect(response.thinking == Model.Thinking(values: [false, true], default: true))
         #expect(response.modifiedAt == Date(rfc3339: "2025-08-14T22:49:43.634137516Z"))
         #expect(response.info["gemma4.context_length"] == 131_072)
         #expect(try recode(response) == response)

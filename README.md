@@ -345,14 +345,31 @@ print("Thinking: \(response.message.thinking ?? "None")")
 print("Response: \(response.message.content)")
 ```
 
-> [!TIP]
-> You can check which models support thinking by examining their capabilities:
-> ```swift
-> let modelInfo = try await client.showModel("deepseek-r1:8b")
-> if modelInfo.capabilities.contains(.thinking) {
->     print("🧠 This model supports thinking!")
-> }
-> ```
+If you do not set `think`, the server uses the default of the model, which can be to think.
+Some models have levels of thinking:
+
+```swift
+let response = try await client.chat(
+    model: "gpt-oss:20b",
+    messages: [.user("How many letters \"r\" are in \"strawberry\"?")],
+    think: .high  // Or `.low` or `.medium`
+)
+print(response.message.content)
+```
+
+Other models can have other levels.
+For a level that has no constant, use a string, such as `think: "xhigh"`.
+You can check which models support thinking, and with which values:
+
+```swift
+let modelInfo = try await client.showModel("gpt-oss:20b")
+if modelInfo.capabilities.contains(.thinking) {
+    print("🧠 This model supports thinking!")
+}
+if let thinking = modelInfo.thinking {
+    print("Values: \(thinking.values), default: \(thinking.default)")
+}
+```
 
 ### Managing Model Memory with Keep-Alive
 
@@ -945,6 +962,24 @@ let isTokyo = call.function.arguments.dictionary == ["city": "Tokyo", "unit": "c
 
 This comparison ignores the order of one object.
 For an object in this object, compare the `dictionary` of that object also.
+
+### Thinking has levels
+
+The parameter `think` has the type `Think`, because some models have levels of thinking.
+`true` and `false` compile without a change.
+Convert a Boolean in a variable:
+
+```swift
+// Before
+let response = try await client.chat(
+    model: "deepseek-r1:8b", messages: messages, think: showsThinking)
+
+// After
+let response = try await client.chat(
+    model: "deepseek-r1:8b", messages: messages, think: Think(showsThinking))
+```
+
+For an optional Boolean, use `showsThinking.map { Think($0) }`.
 
 ### Roles are open
 

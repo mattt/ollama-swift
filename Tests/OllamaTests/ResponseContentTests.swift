@@ -229,6 +229,7 @@ struct ResponseContentTests {
                 "completion", "tools", "insert", "vision", "embedding", "thinking", "image", "audio",
                 "decision", "speech",
             ])
+        #expect([Think.low, .medium, .high, .max].map(\.level) == ["low", "medium", "high", "max"])
         #expect(try decode(Model.Capability.self, #""New""#).rawValue == "New")
     }
 }

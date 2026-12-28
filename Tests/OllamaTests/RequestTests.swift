@@ -58,16 +58,16 @@ struct RequestTests {
         let tool = Tool<String, String>(schema: ["name": "f"]) { $0 }
         _ = try await client.chat(
             model: "m", messages: [.user("Hi")], options: ["seed": 1], format: "json",
-            tools: [tool], think: false, keepAlive: .seconds(5))
+            tools: [tool], think: .low, keepAlive: .seconds(5))
         for try await _ in client.chatStream(
             model: "m", messages: [.user("Hi")], options: ["seed": 1], format: "json",
-            tools: [tool], think: false, keepAlive: .seconds(5))
+            tools: [tool], think: .low, keepAlive: .seconds(5))
         {}
 
         #expect(
             server.requests.map(\.text)
                 == ["false", "true"].map {
-                    #"{"model":"m","messages":[{"role":"user","content":"Hi"}],"stream":\#($0),"options":{"seed":1},"format":"json","tools":[{"type":"function","function":{"name":"f"}}],"think":false,"keep_alive":"5s"}"#
+                    #"{"model":"m","messages":[{"role":"user","content":"Hi"}],"stream":\#($0),"options":{"seed":1},"format":"json","tools":[{"type":"function","function":{"name":"f"}}],"think":"low","keep_alive":"5s"}"#
                 })
     }
 

@@ -1,7 +1,7 @@
 # Ollama Swift Client
 
 A Swift client library for interacting with the
-[Ollama API](https://github.com/ollama/ollama/blob/main/docs/api.md).
+[Ollama API](https://docs.ollama.com/api).
 
 ## Requirements
 
@@ -33,6 +33,7 @@ Add the following to your `Package.swift` file:
 ### Initializing the client
 
 ```swift
+import Foundation
 import Ollama
 
 // Use the default client (http://localhost:11434)
@@ -53,7 +54,7 @@ do {
         prompt: "Tell me a joke about Swift programming.",
         options: [
             "temperature": 0.7,
-            "max_tokens": 100
+            "num_predict": 100
         ],
         keepAlive: .minutes(10)  // Keep model loaded for 10 minutes
     )
@@ -69,12 +70,12 @@ Generate text in a streaming fashion to receive responses in real-time:
 
 ```swift
 do {
-    let stream = try await client.generateStream(
+    let stream = await client.generateStream(
         model: "llama3.2",
         prompt: "Tell me a joke about Swift programming.",
         options: [
             "temperature": 0.7,
-            "max_tokens": 100
+            "num_predict": 100
         ]
     )
 
@@ -127,10 +128,8 @@ do {
     var fullContent = ""
     for try await chunk in stream {
         // Process each chunk of the message as it arrives
-        if let content = chunk.message.content {
-            print(content, terminator: "")
-            fullContent += content
-        }
+        print(chunk.message.content, terminator: "")
+        fullContent += chunk.message.content
     }
     print("\nComplete poem: \(fullContent)")
 } catch {
@@ -158,9 +157,7 @@ do {
         }
 
         // Print content from the message as it streams
-        if let content = chunk.message.content {
-            print(content, terminator: "")
-        }
+        print(chunk.message.content, terminator: "")
 
         // Check if this is the final chunk
         if chunk.done {
@@ -170,6 +167,20 @@ do {
 } catch {
     print("Error: \(error)")
 }
+```
+
+#### Sending images
+
+Add images to a message for a [model with vision](https://ollama.com/search?c=vision):
+
+```swift
+let image = try Data(contentsOf: URL(fileURLWithPath: "photo.jpg"))
+
+let response = try await client.chat(
+    model: "gemma3",
+    messages: [.user("What is in this picture?", images: [image])]
+)
+print(response.message.content)
 ```
 
 ### Using Structured Outputs
@@ -185,7 +196,9 @@ let response = try await client.chat(
     messages: [.user("List 3 colors.")],
     format: "json"
 )
+```
 
+```swift
 // Using JSON schema for more control
 let schema: Value = [
     "type": "object",
@@ -268,48 +281,21 @@ print("Response: \(response.message.content)")
 
 ### Managing Model Memory with Keep-Alive
 
-You can control how long a model stays loaded in memory using the `keepAlive` parameter. This is useful for managing memory usage and response times.
+You can control how long a model stays loaded in memory using the `keepAlive` parameter.
+This is useful for managing memory usage and response times.
 
 ```swift
-// Use server default (typically 5 minutes)
-let response = try await client.generate(
-    model: "llama3.2",
-    prompt: "Hello!"
-    // keepAlive defaults to .default
-)
-
-// Keep model loaded for 10 minutes
+// Keep the model loaded for 10 minutes
 let response = try await client.generate(
     model: "llama3.2",
     prompt: "Hello!",
     keepAlive: .minutes(10)
 )
 
-// Keep model loaded for 2 hours
-let response = try await client.chat(
+// Unload the model immediately after the response
+let lastResponse = try await client.generate(
     model: "llama3.2",
-    messages: [.user("Hello!")],
-    keepAlive: .hours(2)
-)
-
-// Keep model loaded for 30 seconds
-let response = try await client.generate(
-    model: "llama3.2",
-    prompt: "Hello!",
-    keepAlive: .seconds(30)
-)
-
-// Keep model loaded indefinitely
-let response = try await client.chat(
-    model: "llama3.2",
-    messages: [.user("Hello!")],
-    keepAlive: .forever
-)
-
-// Unload model immediately after response
-let response = try await client.generate(
-    model: "llama3.2",
-    prompt: "Hello!",
+    prompt: "Goodbye!",
     keepAlive: .none
 )
 ```
@@ -424,7 +410,7 @@ let messages: [Chat.Message] = [
 ]
 
 let response = try await client.chat(
-    model: "llama3.1",
+    model: "llama3.2",
     messages: messages,
     tools: [weatherTool]
 )
@@ -440,9 +426,36 @@ if let toolCalls = response.message.toolCalls {
 
 #### Multi-turn Tool Conversations
 
-Tools can be used in multi-turn conversations, where the model can use tool results to provide more detailed responses:
+Tools can be used in multi-turn conversations,
+where the model can use tool results to provide more detailed responses.
+Add the message with the tool calls to the conversation, and then a result for each call:
 
 ```swift
+struct HexColorInput: Codable {
+    let red: Double
+    let green: Double
+    let blue: Double
+}
+
+let rgbToHexTool = Tool<HexColorInput, String>(
+    name: "rgb_to_hex",
+    description: "Converts RGB components from 0 to 1 to a hex code",
+    parameters: [
+        "red": ["type": "number"],
+        "green": ["type": "number"],
+        "blue": ["type": "number"]
+    ],
+    required: ["red", "green", "blue"]
+) { input in
+    [input.red, input.green, input.blue]
+        .map { String(format: "%02X", Int(min(max($0, 0), 1) * 255)) }
+        .joined()
+}
+
+enum ToolError: Error {
+    case invalidParameters
+}
+
 var messages: [Chat.Message] = [
     .system("You are a helpful assistant that can convert colors."),
     .user("What's the hex code for yellow?")
@@ -450,49 +463,38 @@ var messages: [Chat.Message] = [
 
 // First turn - model calls the tool
 let response1 = try await client.chat(
-    model: "llama3.1",
+    model: "llama3.2",
     messages: messages,
     tools: [rgbToHexTool]
 )
+messages.append(response1.message)
 
-enum ToolError {
-    case invalidParameters
-}
-
-// Add tool response to conversation
-if let toolCall = response1.message.toolCalls?.first {
+// Add the result of each tool call to the conversation
+for toolCall in response1.message.toolCalls ?? [] {
     // Parse the tool arguments
-    guard let args = toolCall.function.arguments,
-          let redValue = args["red"],
-          let greenValue = args["green"],
-          let blueValue = args["blue"],
-          let red = Double(redValue, strict: false),
-          let green = Double(greenValue, strict: false),
-          let blue = Double(blueValue, strict: false)
+    let args = toolCall.function.arguments
+    guard let red = args["red"].flatMap({ Double($0, strict: false) }),
+          let green = args["green"].flatMap({ Double($0, strict: false) }),
+          let blue = args["blue"].flatMap({ Double($0, strict: false) })
     else {
         throw ToolError.invalidParameters
     }
 
-    let input = HexColorInput(
-        red: red,
-        green: green,
-        blue: blue
-    )
-
     // Execute the tool with the input
-    let hexColor = try await rgbToHexTool(input)
+    let hexColor = try await rgbToHexTool(HexColorInput(red: red, green: green, blue: blue))
 
-    // Add the tool result to the conversation
-    messages.append(.tool(hexColor))
+    messages.append(
+        .tool(hexColor, toolName: toolCall.function.name, toolCallID: toolCall.id)
+    )
 }
 
-// Continue conversation with tool result
-messages.append(.user("What other colors are similar?"))
+// Second turn - model uses the tool result
 let response2 = try await client.chat(
-    model: "llama3.1",
+    model: "llama3.2",
     messages: messages,
     tools: [rgbToHexTool]
 )
+print(response2.message.content)
 ```
 
 ### Generating embeddings
@@ -502,10 +504,10 @@ Generate embeddings for a given text:
 ```swift
 do {
     let response = try await client.embed(
-        model: "llama3.2",
+        model: "embeddinggemma",
         input: "Here is an article about llamas..."
     )
-    print("Embeddings: \(response.embeddings)")
+    print("Embeddings: \(response.embeddings.rawValue)")
 } catch {
     print("Error: \(error)")
 }
@@ -522,7 +524,7 @@ do {
     ]
 
     let response = try await client.embed(
-        model: "llama3.2",
+        model: "embeddinggemma",
         inputs: texts
     )
 
@@ -587,12 +589,13 @@ do {
 
 #### Listing models
 
-List available models:
+List available models.
+To list the models that are loaded into memory, use `listRunningModels()`.
 
 ```swift
 do {
-    let models = try await client.listModels()
-    for model in models {
+    let response = try await client.listModels()
+    for model in response.models {
         print("Model: \(model.name), Modified: \(model.modifiedAt)")
     }
 } catch {
@@ -608,8 +611,9 @@ Get detailed information about a specific model:
 do {
     let modelInfo = try await client.showModel("llama3.2")
     print("Modelfile: \(modelInfo.modelfile)")
-    print("Parameters: \(modelInfo.parameters)")
+    print("Parameters: \(modelInfo.parameters ?? "None")")
     print("Template: \(modelInfo.template)")
+    print("Capabilities: \(modelInfo.capabilities.map(\.rawValue))")
 } catch {
     print("Error: \(error)")
 }
@@ -650,4 +654,4 @@ do {
 ## License
 
 This project is available under the MIT license.
-See the LICENSE file for more info.
+See the [LICENSE](LICENSE.md) file for more info.

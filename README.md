@@ -45,6 +45,10 @@ let client = Client.default
 let customClient = Client(host: URL(string: "http://your-ollama-host:11434")!, userAgent: "MyApp/1.0")
 ```
 
+The client appends the path of each endpoint to the host,
+so a server behind a proxy can have a base path, such as `https://example.com/ollama`.
+Do not include `/api`.
+
 ### Generating text
 
 Generate text using a specified model:
@@ -701,6 +705,9 @@ The compiler does not find these changes:
 - **Extensions of `Client` do not run on the main actor.**
   In the Swift 5 language mode, the compiler does not always report this.
   Add `@MainActor` to an extension that uses the state of your app.
+- **The path of the host is kept.**
+  For the host `https://example.com/ollama`, the client uses `https://example.com/ollama/api/chat`.
+  Before, it removed `/ollama`. If your host ends with `/api`, remove that part.
 
 ## License
 

@@ -1,0 +1,72 @@
+import Foundation
+import Testing
+
+@testable import Ollama
+
+/// The method, the path, and the parameters of each function that sends a request.
+@Suite(.timeLimit(.minutes(1)))
+struct EndpointTests {
+    private static let detailsJSON =
+        #"{"parent_model":"p","format":"gguf","family":"llama","families":["llama","clip"],"parameter_size":"8B","quantization_level":"Q4_0"}"#
+
+    /// server/routes.go:2452-2490
+    @Test
+    func methodAndPathOfEachEndpoint() async throws {
+        let server = StubServer { request in
+            switch request.path {
+            case "/api/tags", "/api/ps": return .json(#"{"models":[]}"#)
+            case "/api/version": return .json(#"{"version":"0.40.26"}"#)
+            case "/api/generate":
+                return .json(#"{"model":"m","created_at":"2023-08-04T19:22:45Z","response":"","done":true}"#)
+            case "/api/chat":
+                return .json(
+                    #"{"model":"m","created_at":"2023-08-04T19:22:45Z","message":{"role":"assistant","content":""},"done":true}"#)
+            case "/api/embed": return .json(#"{"model":"m","embeddings":[]}"#)
+            case "/api/show":
+                return .json(
+                    #"{"modelfile":"","template":"","details":\#(Self.detailsJSON),"model_info":{},"capabilities":[]}"#)
+            case "/v1/systemone":
+                return .json(#"{"model":"m","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}"#)
+            default: return .json(#"{"status":"success"}"#)
+            }
+        }
+        let client = server.client()
+        _ = try await client.listModels()
+        _ = try await client.listRunningModels()
+        _ = try await client.version()
+        _ = try await client.generate(model: "m", prompt: "")
+        for try await _ in client.generateStream(model: "m", prompt: "") {}
+        _ = try await client.chat(model: "m", messages: [])
+        for try await _ in try client.chatStream(model: "m", messages: []) {}
+        _ = try await client.embed(model: "m", input: "a")
+        _ = try await client.showModel("m")
+        _ = try await client.systemOne(model: "m", state: "s", questions: [:])
+        #expect(try await client.createModel(name: "m", from: "f"))
+        #expect(try await client.copyModel(source: "a", destination: "b"))
+        #expect(try await client.pullModel("m"))
+        #expect(try await client.pushModel("m"))
+
+        #expect(
+            server.requests.map { "\($0.method) \($0.path)" } == [
+                "GET /api/tags", "GET /api/ps", "GET /api/version", "POST /api/generate",
+                "POST /api/generate", "POST /api/chat", "POST /api/chat", "POST /api/embed",
+                "POST /api/show", "POST /v1/systemone", "POST /api/create", "POST /api/copy",
+                "POST /api/pull", "POST /api/push",
+            ])
+        #expect(server.requests.prefix(3).allSatisfy { $0.body.isEmpty })
+        #expect(server.requests.allSatisfy { $0.headers["Accept"] == "application/json" })
+        #expect(
+            server.requests.dropFirst(3).allSatisfy { $0.headers["Content-Type"] == "application/json" })
+    }
+
+    @MainActor
+    @Test
+    func decodesOutsideTheMainActor() async throws {
+        struct Probe: Decodable, Sendable {
+            let isMain: Bool
+            init(from decoder: Decoder) { isMain = Thread.isMainThread }
+        }
+        let probe: Probe = try await StubServer(.json("{}")).client().fetch(.get, "/api/version")
+        #expect(!probe.isMain)
+    }
+}

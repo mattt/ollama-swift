@@ -21,6 +21,10 @@ public final class Client: Sendable {
     public static let `default` = Client(host: defaultHost)
 
     /// The host URL for requests made by the client.
+    ///
+    /// The client appends the path of each endpoint to the path of this URL,
+    /// so a server behind a reverse proxy can have a base path,
+    /// such as `https://example.com/ollama/`.
     public let host: URL
 
     /// The value for the `User-Agent` header sent in requests, if any.
@@ -36,7 +40,7 @@ public final class Client: Sendable {
     /// - Parameters:
     ///   - session: The underlying client session.
     ///     Defaults to a session with the default configuration and no URL cache.
-    ///   - host: The host URL to use for requests.
+    ///   - host: The host URL to use for requests. Do not include `/api`.
     ///   - userAgent: The value for the `User-Agent` header sent in requests, if any. Defaults to `nil`.
     public init(
         session: URLSession = Client.makeDefaultSession(),
@@ -232,8 +236,8 @@ public final class Client: Sendable {
         _ path: String,
         params: [String: Value]? = nil
     ) throws -> URLRequest {
-        var urlComponents = URLComponents(url: host, resolvingAgainstBaseURL: true)
-        urlComponents?.path = path
+        var urlComponents = URLComponents(
+            url: host.appending(path: path), resolvingAgainstBaseURL: true)
 
         var httpBody: Data? = nil
         switch method {

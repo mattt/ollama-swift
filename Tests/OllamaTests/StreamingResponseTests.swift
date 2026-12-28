@@ -25,6 +25,21 @@ struct StreamingResponseTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func readsLongLines() async throws {
+        let text = String(repeating: "a", count: 2_000_000)
+        let server = StubServer(
+            .lines([
+                #"{"model":"m","created_at":"2026-11-01T00:00:00Z","response":"\#(text)","done":true}"#
+            ]))
+
+        var lengths: [Int] = []
+        for try await chunk in server.client().generateStream(model: "m", prompt: "") {
+            lengths.append(chunk.response.count)
+        }
+        #expect(lengths == [2_000_000])
+    }
+
     @Test("A connection that closes in the middle of a line", arguments: ["cut-tail", "cut-last"])
     func cutLineIsAnIncompleteStream(mode: String) async {
         for chat in [false, true] {

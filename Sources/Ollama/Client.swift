@@ -188,14 +188,11 @@ public final class Client: Sendable {
                     // Each line is one JSON object.
                     var line = Data()
                     for try await byte in bytes {
-                        line.append(byte)
-
-                        while let newlineIndex = line.firstIndex(of: UInt8(ascii: "\n")) {
-                            let object = line[..<newlineIndex]
-                            line = line[line.index(after: newlineIndex)...]
-                            if !object.isEmpty {
-                                try yield(object)
-                            }
+                        if byte != UInt8(ascii: "\n") {
+                            line.append(byte)
+                        } else if !line.isEmpty {
+                            try yield(line)
+                            line.removeAll(keepingCapacity: true)
                         }
                     }
                     var cause: Swift.Error?

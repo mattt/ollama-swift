@@ -119,9 +119,14 @@ do {
 }
 ```
 
+To stop a response early, leave the loop with `break`.
+The client then closes the connection, and the server stops its work.
+You can read a stream only one time.
+
 If the server closes the connection before the last chunk,
 the stream throws a `Client.Error` with the code `.incompleteStream`.
 If the connection fails, the stream throws a `URLError`.
+If you cancel the task that reads the stream, the stream throws a `CancellationError`.
 
 ### Chatting with a model
 
@@ -149,7 +154,7 @@ Stream chat responses to get real-time partial completions:
 
 ```swift
 do {
-    let stream = try client.chatStream(
+    let stream = client.chatStream(
         model: "llama3.2",
         messages: [
             .system("You are a helpful assistant."),
@@ -173,7 +178,7 @@ You can also stream chat responses when using tools:
 
 ```swift
 do {
-    let stream = try client.chatStream(
+    let stream = client.chatStream(
         model: "llama3.2",
         messages: [
             .system("You are a helpful assistant that can check the weather."),
@@ -728,6 +733,43 @@ do {
 | `.decodingError` | `.decodingFailed` |
 | `.unexpectedError` | `.invalidResponse` |
 
+### Streams have their own type
+
+`generateStream` and `chatStream` return a `Client.ResponseStream` instead of an `AsyncThrowingStream`.
+An `AsyncThrowingStream` in a variable continued after `break`,
+so the server continued to generate text that no one read.
+Loops compile without a change. Change the type where your code names it:
+
+```swift
+// Before
+func read(_ stream: AsyncThrowingStream<Client.ChatResponse, any Error>) async throws -> String {
+    var content = ""
+    for try await chunk in stream { content += chunk.message.content }
+    return content
+}
+
+// After
+func read(_ stream: Client.ResponseStream<Client.ChatResponse>) async throws -> String {
+    var content = ""
+    for try await chunk in stream { content += chunk.message.content }
+    return content
+}
+```
+
+A test can create a stream with `Client.ResponseStream { continuation in … }`,
+which takes the same function as `AsyncThrowingStream`.
+
+`chatStream` does not throw an error when you call it. The stream throws the error.
+The compiler gives a warning for `try` and `await` that are not necessary.
+
+```swift
+// Before
+let stream = try await client.chatStream(model: "llama3.2", messages: messages)
+
+// After
+let stream = client.chatStream(model: "llama3.2", messages: messages)
+```
+
 ### The client does not use the main actor
 
 `Client` was isolated to the main actor, so each response was decoded there.
@@ -767,12 +809,17 @@ The compiler does not find these changes:
   If the server closes the connection before the last chunk, a stream throws an error
   with the code `.incompleteStream`. Before, the stream ended as if the response were complete.
   For an object that it cannot decode, a stream throws a `Client.Error` instead of a `DecodingError`.
+- **The end of a loop stops the stream.**
+  A second loop over the same stream, or a loop after `stream.first(where:)`,
+  throws a `CancellationError`, also if the stream is complete.
+  Before, it continued with the next chunk.
+  Use one loop, or one iterator from `makeAsyncIterator()`.
 - **A response with the status 200 can be an error.**
   If a complete response contains an error from the server, the client throws it.
   Before, the client ignored the error if it could decode the response.
 - **Cancelled requests throw a `CancellationError`.**
-  Before, a cancelled request threw a `URLError`.
-  A cancelled stream still ends without an error.
+  Before, a cancelled request threw a `URLError`, and a cancelled stream ended without an error.
+  If the task is already cancelled, the client sends nothing.
 - **The path of the host is kept.**
   For the host `https://example.com/ollama`, the client uses `https://example.com/ollama/api/chat`.
   Before, it removed `/ollama`. If your host ends with `/api`, remove that part.

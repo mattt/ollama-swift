@@ -37,7 +37,7 @@ struct EndpointTests {
         _ = try await client.generate(model: "m", prompt: "")
         for try await _ in client.generateStream(model: "m", prompt: "") {}
         _ = try await client.chat(model: "m", messages: [])
-        for try await _ in try client.chatStream(model: "m", messages: []) {}
+        for try await _ in client.chatStream(model: "m", messages: []) {}
         _ = try await client.embed(model: "m", input: "a")
         _ = try await client.showModel("m")
         _ = try await client.systemOne(model: "m", state: "s", questions: [:])

@@ -156,7 +156,7 @@ struct ClientTests {
     func testChatStreamWithThinking() async throws {
         var text = ""
         var thinking = ""
-        for try await response in try ollama.chatStream(
+        for try await response in ollama.chatStream(
             model: Live.chatModel, messages: [.user("What is 2 + 2?")],
             options: ["temperature": 0, "seed": 1, "num_predict": 64], think: true)
         {
@@ -209,6 +209,16 @@ struct ClientTests {
             return count
         }
         #expect(try await task.value == 3)
+
+        let cancelled = Task {
+            for try await _ in ollama.generateStream(
+                model: Live.chatModel, prompt: "Write a very long story.",
+                options: ["num_predict": 100_000], think: false)
+            {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
 
         // The server can answer again immediately.
         _ = try await ollama.generate(
@@ -353,7 +363,7 @@ struct ClientTests {
     @Test
     func testErrors() async throws {
         let missing = await #expect(throws: Client.Error.self) {
-            for try await _ in try ollama.chatStream(model: "missing", messages: [.user("Hi")]) {}
+            for try await _ in ollama.chatStream(model: "missing", messages: [.user("Hi")]) {}
         }
         #expect(missing?.code == .serverError)
         #expect(missing?.statusCode == 404)

@@ -10,7 +10,7 @@ import Foundation
 /// allowing you to generate text, chat, create embeddings, answer decision questions, and manage models.
 ///
 /// A client is safe to use from any task or actor.
-/// The client sends requests and decodes responses outside the main actor.
+/// Requests are encoded and responses are decoded outside the main actor.
 ///
 /// - SeeAlso: [Ollama API Documentation](https://docs.ollama.com/api)
 public final class Client: Sendable {
@@ -151,18 +151,28 @@ public final class Client: Sendable {
 
     /// Sends a request and decodes each line of the response as one object.
     ///
-    /// - Parameter isLast: Whether an object is the last one of a complete stream.
-    ///   If the stream ends after a different object, the stream throws an error.
+    /// If the task that reads the stream is cancelled, the stream throws a `CancellationError`.
+    ///
+    /// - Parameters:
+    ///   - params: The body of the request. If this throws an error, the stream throws it.
+    ///   - isLast: Whether an object is the last one of a complete stream.
+    ///     If the stream ends after a different object, the stream throws an error.
     func fetchStream<T: Decodable & Sendable>(
         _ method: Method,
         _ path: String,
-        params: [String: Value]? = nil,
+        params: @autoclosure @escaping @Sendable () throws -> [String: Value],
         isLast: @escaping @Sendable (T) -> Bool
-    ) -> AsyncThrowingStream<T, Swift.Error> {
-        AsyncThrowingStream { continuation in
+    ) -> ResponseStream<T> {
+        // The task that sends the request is not a child of the current task,
+        // so a cancellation of the current task does not stop it.
+        guard !Task.isCancelled else {
+            return ResponseStream { $0.finish(throwing: CancellationError()) }
+        }
+        return ResponseStream { continuation in
             let task = Task {
                 do {
-                    let request = try createRequest(method, path, params: params)
+                    let request = try createRequest(method, path, params: params())
+                    try Task.checkCancellation()
                     let (bytes, response) = try await session.bytes(for: request)
                     let httpResponse = try validateResponse(response)
 
@@ -224,6 +234,10 @@ public final class Client: Sendable {
             }
 
             continuation.onTermination = { _ in
+                // When the consumer's task is cancelled, a stream ends without an error by default,
+                // so a partial response would look like a complete one.
+                // This has no effect if the stream ended before.
+                continuation.finish(throwing: CancellationError())
                 task.cancel()
             }
         }
@@ -441,7 +455,10 @@ extension Client {
     ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: An async throwing stream of `GenerateResponse` objects containing generated text chunks and additional information.
-    /// - Throws: An error if the request fails or responses cannot be decoded.
+    ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
+    ///
+    /// - Note: The request starts immediately.
+    ///   If you leave the loop before the last object, the client closes the connection, and the server stops.
     public func generateStream(
         model: Model.ID,
         prompt: String,
@@ -454,22 +471,24 @@ extension Client {
         raw: Bool = false,
         think: Bool? = nil,
         keepAlive: KeepAlive = .default
-    ) -> AsyncThrowingStream<GenerateResponse, Swift.Error> {
-        let params = createGenerateParams(
-            model: model,
-            prompt: prompt,
-            images: images,
-            format: format,
-            options: options,
-            system: system,
-            template: template,
-            context: context,
-            raw: raw,
-            think: think,
-            keepAlive: keepAlive,
-            stream: true
-        )
-        return fetchStream(.post, "/api/generate", params: params) { $0.done }
+    ) -> ResponseStream<GenerateResponse> {
+        fetchStream(
+            .post, "/api/generate",
+            params: self.createGenerateParams(
+                model: model,
+                prompt: prompt,
+                images: images,
+                format: format,
+                options: options,
+                system: system,
+                template: template,
+                context: context,
+                raw: raw,
+                think: think,
+                keepAlive: keepAlive,
+                stream: true
+            )
+        ) { $0.done }
     }
 
     private func createGenerateParams(
@@ -654,7 +673,10 @@ extension Client {
     ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: An async throwing stream of `ChatResponse` objects containing generated message chunks and additional information.
-    /// - Throws: An error if the request fails or responses cannot be decoded.
+    ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
+    ///
+    /// - Note: The request starts immediately.
+    ///   If you leave the loop before the last object, the client closes the connection, and the server stops.
     public func chatStream(
         model: Model.ID,
         messages: [Chat.Message],
@@ -664,19 +686,21 @@ extension Client {
         tools: [any ToolProtocol]? = nil,
         think: Bool? = nil,
         keepAlive: KeepAlive = .default
-    ) throws -> AsyncThrowingStream<ChatResponse, Swift.Error> {
-        let params = try createChatParams(
-            model: model,
-            messages: messages,
-            options: options,
-            template: template,
-            format: format,
-            tools: tools,
-            think: think,
-            keepAlive: keepAlive,
-            stream: true
-        )
-        return fetchStream(.post, "/api/chat", params: params) { $0.done }
+    ) -> ResponseStream<ChatResponse> {
+        fetchStream(
+            .post, "/api/chat",
+            params: try self.createChatParams(
+                model: model,
+                messages: messages,
+                options: options,
+                template: template,
+                format: format,
+                tools: tools,
+                think: think,
+                keepAlive: keepAlive,
+                stream: true
+            )
+        ) { $0.done }
     }
 
     private func createChatParams(

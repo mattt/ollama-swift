@@ -14,7 +14,7 @@ struct RequestTests {
         let server = StubServer(.json("{}"))
         let client = server.client()
         let toolError = await #expect(throws: Client.Error.self) {
-            for try await _ in try client.chatStream(model: "m", messages: [], tools: [InvalidTool()]) {}
+            for try await _ in client.chatStream(model: "m", messages: [], tools: [InvalidTool()]) {}
         }
         #expect(toolError?.code == .invalidRequest)
         #expect(toolError?.underlyingError is EncodingError)

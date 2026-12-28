@@ -147,6 +147,7 @@ struct ErrorTests {
     private static let requests: [@Sendable (Client) async throws -> Void] = [
         { _ = try await $0.version() },
         { _ = try await $0.chat(model: "llama3.2", messages: [.user("Hi")]) },
+        { for try await _ in $0.chatStream(model: "llama3.2", messages: [.user("Hi")]) {} },
         { _ = try await $0.deleteModel("llama3.2") },
     ]
 
@@ -174,6 +175,19 @@ struct ErrorTests {
         _ = try await client.version()
         try await Task.sleep(for: .milliseconds(20))
         #expect(server.requests.count == 1)
+    }
+
+    @Test("A stream from a cancelled task has no objects for another task")
+    func streamOfCancelledTask() async throws {
+        let server = StubServer(.lines([#"{"status":"success"}"#]))
+        let client = server.client()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return client.generateStream(model: "llama3.2", prompt: "Hi")
+        }
+        let stream = await task.value
+        await #expect(throws: CancellationError.self) { for try await _ in stream {} }
+        #expect(server.requests.isEmpty)
     }
 
     @Test("An error of the session is not a cancellation of the task")

@@ -24,9 +24,9 @@ To update from version 1, see [Migrating to 2.0](#migrating-to-20).
 ## Usage
 
 > [!NOTE]
-> The tests and example code for this library use the
+> Most of the example code for this library uses the
 > [llama3.2](https://ollama.com/library/llama3.2) model.
-> Run the following command to download the model to run them yourself:
+> Run the following command to download the model to run these examples yourself:
 >
 > ```
 > ollama pull llama3.2

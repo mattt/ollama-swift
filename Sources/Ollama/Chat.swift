@@ -29,9 +29,9 @@ public enum Chat {
                 public let name: String
 
                 /// The arguments passed to the function
-                public let arguments: [String: Value]
+                public let arguments: Value.Object
 
-                public init(name: String, arguments: [String: Value]) {
+                public init(name: String, arguments: Value.Object) {
                     self.name = name
                     self.arguments = arguments
                 }
@@ -180,7 +180,39 @@ public enum Chat {
     }
 }
 
+// MARK: - Request Values
+
+extension Chat.Message {
+    /// The message as part of a request.
+    var value: Value {
+        var object: Value.Object = [
+            "role": .string(role.rawValue),
+            "content": .string(content),
+        ]
+        object["images"] = images.map { .array($0.map { .string($0.base64EncodedString()) }) }
+        object["tool_calls"] = toolCalls.map { .array($0.map(\.value)) }
+        object["thinking"] = thinking.map { .string($0) }
+        object["tool_name"] = toolName.map { .string($0) }
+        object["tool_call_id"] = toolCallID.map { .string($0) }
+        return .object(object)
+    }
+}
+
+extension Chat.Message.ToolCall {
+    /// The tool call as part of a request.
+    var value: Value {
+        var object: Value.Object = [:]
+        object["id"] = id.map { .string($0) }
+        object["function"] = [
+            "name": .string(function.name),
+            "arguments": .object(function.arguments),
+        ]
+        return .object(object)
+    }
+}
+
 // MARK: - Codable
+
 extension Chat.Message: Codable {
     private enum CodingKeys: String, CodingKey {
         case role

@@ -131,7 +131,7 @@ public final class Client: Sendable {
     func send(
         _ method: Method,
         _ path: String,
-        params: [String: Value]? = nil
+        params: Value.Object? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         try await send(createRequest(method, path, params: params))
     }
@@ -169,7 +169,7 @@ public final class Client: Sendable {
     func fetch<T: Decodable>(
         _ method: Method,
         _ path: String,
-        params: [String: Value]? = nil
+        params: Value.Object? = nil
     ) async throws -> T {
         let (data, response) = try await send(method, path, params: params)
         guard !data.isEmpty else {
@@ -187,6 +187,7 @@ public final class Client: Sendable {
         do {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
+            decoder.userInfo[JSONKeyOrder.userInfoKey] = JSONKeyOrder(data)
             return try decoder.decode(type, from: data)
         } catch {
             throw redacted(Error(decodingError: error, response: response))
@@ -214,7 +215,7 @@ public final class Client: Sendable {
     func fetchStream<T: Decodable & Sendable>(
         _ method: Method,
         _ path: String,
-        params: @autoclosure @escaping @Sendable () throws -> [String: Value],
+        params: @autoclosure @escaping @Sendable () throws -> Value.Object,
         isLast: @escaping @Sendable (T) -> Bool
     ) -> ResponseStream<T> {
         // The task that sends the request is not a child of the current task,
@@ -307,7 +308,7 @@ public final class Client: Sendable {
     func createRequest(
         _ method: Method,
         _ path: String,
-        params: [String: Value]? = nil
+        params: Value.Object? = nil
     ) throws -> URLRequest {
         // `URLSession` drops a value with a line break, and it cuts a value at a character
         // that is not in Latin-1. It does not report an error.
@@ -320,39 +321,9 @@ public final class Client: Sendable {
                 .invalidRequest,
                 message: "The value of the header \(name) contains a line break or a character outside Latin-1.")
         }
+        let httpBody = try params.map { try Value.object($0).jsonData }
 
-        var urlComponents = URLComponents(
-            url: host.appending(path: path), resolvingAgainstBaseURL: true)
-
-        var httpBody: Data? = nil
-        switch method {
-        case .get:
-            if let params {
-                var queryItems: [URLQueryItem] = []
-                for (key, value) in params {
-                    queryItems.append(URLQueryItem(name: key, value: value.description))
-                }
-                urlComponents?.queryItems = queryItems
-            }
-        case .post, .delete:
-            if let params {
-                do {
-                    httpBody = try JSONEncoder().encode(params)
-                } catch {
-                    var requestError = Error(
-                        .invalidRequest, message: "The client cannot encode the request: \(error)")
-                    requestError.underlyingError = error
-                    throw requestError
-                }
-            }
-        }
-
-        guard let url = urlComponents?.url else {
-            throw Error(
-                .invalidRequest,
-                message: #"Unable to construct URL with host "\#(host)" and path "\#(path)""#)
-        }
-        var request: URLRequest = URLRequest(url: url)
+        var request = URLRequest(url: host.appending(path: path))
         request.httpMethod = method.rawValue
 
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -568,8 +539,8 @@ extension Client {
         think: Bool?,
         keepAlive: KeepAlive,
         stream: Bool
-    ) -> [String: Value] {
-        var params: [String: Value] = [
+    ) -> Value.Object {
+        var params: Value.Object = [
             "model": .string(model.rawValue),
             "prompt": .string(prompt),
             "stream": .bool(stream),
@@ -583,7 +554,7 @@ extension Client {
             params["format"] = format
         }
         if let options = options {
-            params["options"] = .object(options)
+            params["options"] = .object(Value.Object(options))
         }
         if let system = system {
             params["system"] = .string(system)
@@ -592,7 +563,7 @@ extension Client {
             params["template"] = .string(template)
         }
         if let context = context {
-            params["context"] = .array(context.map { .double(Double($0)) })
+            params["context"] = .array(context.map { .int($0) })
         }
         if let think = think {
             params["think"] = .bool(think)
@@ -777,15 +748,15 @@ extension Client {
         think: Bool?,
         keepAlive: KeepAlive,
         stream: Bool
-    ) throws -> [String: Value] {
-        var params: [String: Value] = [
+    ) throws -> Value.Object {
+        var params: Value.Object = [
             "model": .string(model.rawValue),
-            "messages": try Value(messages),
+            "messages": .array(messages.map(\.value)),
             "stream": .bool(stream),
         ]
 
         if let options {
-            params["options"] = .object(options)
+            params["options"] = .object(Value.Object(options))
         }
 
         if let template {
@@ -859,14 +830,14 @@ extension Client {
     )
         async throws -> EmbedResponse
     {
-        var params: [String: Value] = [
+        var params: Value.Object = [
             "model": .string(model.rawValue),
             "input": .string(input),
             "truncate": .bool(truncate),
         ]
 
         if let options = options {
-            params["options"] = .object(options)
+            params["options"] = .object(Value.Object(options))
         }
 
         return try await fetch(.post, "/api/embed", params: params)
@@ -892,14 +863,14 @@ extension Client {
     )
         async throws -> EmbedResponse
     {
-        var params: [String: Value] = [
+        var params: Value.Object = [
             "model": .string(model.rawValue),
             "input": .array(inputs.map { .string($0) }),
             "truncate": .bool(truncate),
         ]
 
         if let options = options {
-            params["options"] = .object(options)
+            params["options"] = .object(Value.Object(options))
         }
 
         return try await fetch(.post, "/api/embed", params: params)
@@ -944,8 +915,8 @@ extension Client {
         /// The model used for the request.
         public let model: Model.ID
 
-        /// The answers, keyed by the question names in the request.
-        public let answers: [String: SystemOne.Answer]
+        /// The answers, keyed by the question names in the request, in the order of the request.
+        public let answers: OrderedObject<SystemOne.Answer>
 
         /// The token usage for the request.
         public let usage: Usage
@@ -956,7 +927,9 @@ extension Client {
         ///   - model: The model used for the request.
         ///   - answers: The answers, keyed by the question names in the request.
         ///   - usage: The token usage for the request.
-        public init(model: Model.ID, answers: [String: SystemOne.Answer], usage: Usage) {
+        public init(
+            model: Model.ID, answers: OrderedObject<SystemOne.Answer>, usage: Usage
+        ) {
             self.model = model
             self.answers = answers
             self.usage = usage
@@ -983,14 +956,14 @@ extension Client {
     public func systemOne(
         model: Model.ID,
         state: SystemOne.Content,
-        questions: [String: SystemOne.Question],
+        questions: OrderedObject<SystemOne.Question>,
         images: [Data]? = nil,
         keepAlive: KeepAlive = .default
     ) async throws -> SystemOneResponse {
-        var params: [String: Value] = [
+        var params: Value.Object = [
             "model": .string(model.rawValue),
-            "state": try Value(state),
-            "questions": try Value(questions),
+            "state": state.value,
+            "questions": .object(Value.Object(questions.map { ($0.key, $0.value.value) })),
         ]
 
         if let images {
@@ -1174,7 +1147,7 @@ extension Client {
     }
 
     private func progressStream(
-        _ path: String, params: [String: Value]
+        _ path: String, params: Value.Object
     ) -> ResponseStream<ProgressResponse> {
         fetchStream(.post, path, params: params) { $0.isSuccess }
     }
@@ -1184,7 +1157,7 @@ extension Client {
     /// The request uses a stream, because a response without a stream
     /// sends no data until the server completes the work,
     /// and `URLSession` stops a request that receives no data.
-    private func waitForSuccess(_ path: String, params: [String: Value]) async throws {
+    private func waitForSuccess(_ path: String, params: Value.Object) async throws {
         for try await _ in progressStream(path, params: params) {}
     }
 }
@@ -1212,23 +1185,15 @@ extension Client {
         parameters: [String: Value]? = nil,
         messages: [Chat.Message]? = nil
     ) async throws {
-        var params: [String: Value] = [
+        var params: Value.Object = [
             "model": .string(name.rawValue),
             "stream": true,
             "from": .string(from),
         ]
-        if let system {
-            params["system"] = .string(system)
-        }
-        if let template {
-            params["template"] = .string(template)
-        }
-        if let parameters {
-            params["parameters"] = .object(parameters)
-        }
-        if let messages {
-            params["messages"] = try Value(messages)
-        }
+        params["system"] = system.map { .string($0) }
+        params["template"] = template.map { .string($0) }
+        params["parameters"] = parameters.map { .object(Value.Object($0)) }
+        params["messages"] = messages.map { .array($0.map(\.value)) }
         try await waitForSuccess("/api/create", params: params)
     }
 }
@@ -1246,7 +1211,7 @@ extension Client {
     /// - Throws: An error if the server cannot copy the model.
     @discardableResult
     public func copyModel(source: String, destination: String) async throws -> ProgressResponse {
-        let params: [String: Value] = [
+        let params: Value.Object = [
             "source": .string(source),
             "destination": .string(destination),
         ]
@@ -1315,7 +1280,7 @@ extension Client {
         progressStream("/api/pull", params: createTransferParams(id, insecure: insecure))
     }
 
-    private func createTransferParams(_ id: Model.ID, insecure: Bool) -> [String: Value] {
+    private func createTransferParams(_ id: Model.ID, insecure: Bool) -> Value.Object {
         [
             "model": .string(id.rawValue),
             "insecure": .bool(insecure),
@@ -1424,7 +1389,7 @@ extension Client {
     /// - Returns: A `ShowModelResponse` containing details about the model.
     /// - Throws: An error if the request fails or the response cannot be decoded.
     public func showModel(_ id: Model.ID) async throws -> ShowModelResponse {
-        let params: [String: Value] = [
+        let params: Value.Object = [
             "model": .string(id.rawValue)
         ]
 

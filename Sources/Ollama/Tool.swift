@@ -1,6 +1,10 @@
 /// Protocol defining the requirements for a tool that can be used with Ollama
 public protocol ToolProtocol: Sendable {
     /// The JSON Schema describing the tool's interface
+    ///
+    /// Many models read the parameters in the order of the schema.
+    /// A ``Value`` or a ``Value/Object`` keeps the order of its keys.
+    /// The client sends the keys of a schema of another type in alphabetical order.
     var schema: any (Codable & Sendable) { get }
 }
 
@@ -11,7 +15,7 @@ public protocol ToolProtocol: Sendable {
 /// or other services.
 ///
 /// Tools can be provided to Ollama models that support tool calling
-/// (like Llama 3.1, Mistral Nemo, etc.) to extend their capabilities.
+/// (like Llama 3.2, Qwen 3.5, etc.) to extend their capabilities.
 public struct Tool<Input: Codable, Output: Codable>: ToolProtocol {
     /// A JSON Schema for the tool.
     ///
@@ -20,9 +24,9 @@ public struct Tool<Input: Codable, Output: Codable>: ToolProtocol {
     ///
     /// - Example:
     /// ```swift
-    /// var schema: [String: Value] {
+    /// var schema: Value {
     ///     [
-    ///         "type: "function",
+    ///         "type": "function",
     ///         "function": [
     ///             "name": "get_current_weather",
     ///             "description": "Get the current weather for a location",
@@ -61,10 +65,12 @@ public struct Tool<Input: Codable, Output: Codable>: ToolProtocol {
     /// Creates a new tool with the given schema and implementation.
     ///
     /// - Parameters:
-    ///   - schema: The JSON schema describing the tool's interface
+    ///   - schema: The definition of the function: an object with the `name`, the `description`,
+    ///     and the `parameters` as a complete JSON Schema.
+    ///     The property ``schema`` puts this object in the property `function`.
     ///   - implementation: The function that implements the tool's behavior
     public init(
-        schema: [String: Value],
+        schema: Value.Object,
         implementation: @Sendable @escaping (Input) async throws -> Output
     ) {
         self.schemaValue = Value.object([
@@ -106,11 +112,11 @@ public struct Tool<Input: Codable, Output: Codable>: ToolProtocol {
     public init(
         name: String,
         description: String,
-        parameters: [String: Value],
+        parameters: Value.Object,
         required: [String] = [],
         implementation: @Sendable @escaping (Input) async throws -> Output
     ) {
-        var propertiesObject: [String: Value] = parameters
+        var propertiesObject = parameters
         var requiredParams = required
 
         // Check if the user passed a full schema and extract properties and required fields

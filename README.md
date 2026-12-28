@@ -305,6 +305,9 @@ let response = try await client.chat(
 // }
 ```
 
+Many models generate the properties in the order of the schema,
+so you can put a property with the reasons before the property with the answer.
+In a chat, a model that uses the template of its GGUF file generates them in alphabetical order.
 The format parameter works with both `chat` and `generate` methods.
 
 ### Using Thinking Models
@@ -469,6 +472,11 @@ let weatherTool = Tool<WeatherInput, WeatherOutput>(
 > ) { /* implementation */ }
 > ```
 > </details>
+
+The arguments of a tool call are JSON values.
+A whole number outside the range of `Int` becomes a `Double`, which has a precision of 15 to 17 digits,
+so `9223372036854775809` becomes `9223372036854776000`.
+For a long identifier, use a parameter with the type `string`.
 
 #### Using Tools in Chat
 
@@ -655,6 +663,8 @@ do {
     print("Error: \(error)")
 }
 ```
+
+The answers and the probabilities have the order of the request.
 
 ### Managing models
 
@@ -884,6 +894,61 @@ let stream = try await client.chatStream(model: "llama3.2", messages: messages)
 let stream = client.chatStream(model: "llama3.2", messages: messages)
 ```
 
+### JSON objects keep the order of their keys
+
+Many models read the parameters of a tool, the properties of a schema,
+or the options of a System One question in the order that you send them.
+Version 1 sent them in a random order, which could change the answer.
+JSON objects are now `Value.Object` values.
+Dictionary literals compile without a change.
+Convert a dictionary in a variable:
+
+```swift
+// Before
+let properties: [String: Value] = ["city": ["type": "string"]]
+let schema = Value.object(["type": "object", "properties": .object(properties)])
+let names = schema.objectValue.map { Array($0.keys) }
+
+// After
+let properties: Value.Object = ["city": ["type": "string"]]
+let schema = Value.object(["type": "object", "properties": .object(properties)])
+let names = schema.objectValue.map { Array($0.keys) }
+
+// Or, to convert between the types
+let dictionary: [String: Value] = properties.dictionary
+let sorted = Value.Object(dictionary)
+```
+
+This applies to `Value.object`, to the arguments of a tool call,
+and to the schema and the parameters of a `Tool`.
+In System One, it applies to the questions, the criteria of a choice, a state that is an object,
+the answers, the probabilities, and the legend of a score.
+Convert a dictionary of questions with `OrderedObject(questions)`.
+
+```swift
+// Before
+let function: [String: Value] = ["name": "echo", "parameters": ["type": "object"]]
+let tool = Tool<String, String>(schema: function) { $0 }
+
+// After
+let function: [String: Value] = ["name": "echo", "parameters": ["type": "object"]]
+let tool = Tool<String, String>(schema: Value.Object(function)) { $0 }
+```
+
+Two objects are equal only if their keys have the same order.
+A model can write the arguments of a tool call in any order, so compare the `dictionary` of each object:
+
+```swift
+// Before
+let isTokyo = call.function.arguments == ["city": "Tokyo", "unit": "celsius"]
+
+// After
+let isTokyo = call.function.arguments.dictionary == ["city": "Tokyo", "unit": "celsius"]
+```
+
+This comparison ignores the order of one object.
+For an object in this object, compare the `dictionary` of that object also.
+
 ### The client does not use the main actor
 
 `Client` was isolated to the main actor, so each response was decoded there.
@@ -958,6 +1023,16 @@ The compiler does not find these changes:
   throws a `CancellationError`, also if the stream is complete.
   Before, it continued with the next chunk.
   Use one loop, or one iterator from `makeAsyncIterator()`.
+- **Objects with a different order are not equal.**
+  The operator `==` compares the order of the keys, as in `response.message == expected`.
+  `JSONEncoder` and `JSONDecoder` do not keep the order,
+  so a message that you save and read again can be different from the original message.
+- **Values have a limit of 80 levels, and a response has a limit of 64 levels.**
+  If objects and arrays are nested more deeply, as in the arguments of a tool call,
+  the client throws an error with the code `.decodingFailed` for a response
+  or `.invalidRequest` for a request.
+  `JSONDecoder` and `JSONEncoder` throw an error for a `Value`.
+  Before, `JSONDecoder` accepted 512 levels, but fewer levels could stop the program.
 - **A response with the status 200 can be an error.**
   If a complete response contains an error from the server, the client throws it.
   Before, the client ignored the error if it could decode the response.

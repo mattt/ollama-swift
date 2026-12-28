@@ -129,10 +129,15 @@ struct ClientTests {
             format: schema, options: Live.options, think: false)
 
         let object = try JSONDecoder().decode(
-            [String: Value].self, from: Data(response.response.utf8))
+            Value.Object.self, from: Data(response.response.utf8))
         #expect(object["name"]?.stringValue != nil)
         #expect(object["hex"]?.stringValue != nil)
         #expect(object["count"]?.intValue != nil)
+        // The model writes the properties in the order of the schema.
+        let positions = ["\"name\"", "\"hex\"", "\"count\""].compactMap {
+            response.response.range(of: $0)?.lowerBound
+        }
+        #expect(positions.count == 3 && positions == positions.sorted())
     }
 
     // MARK: Chat

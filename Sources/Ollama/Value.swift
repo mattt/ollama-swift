@@ -6,7 +6,16 @@ import class Foundation.JSONEncoder
 public enum Value: Hashable, Sendable {
     case null
     case bool(Bool)
+    /// A whole number in the range of `Int`.
     case int(Int)
+    /// A number with a fraction, or a whole number outside the range of `Int`.
+    ///
+    /// A `Double` has a precision of 15 to 17 digits, so a number with more digits changes when you decode it.
+    /// For example, `9223372036854775809` becomes `9223372036854776000`, and `1e-400` becomes zero.
+    /// The arguments of a tool call can contain such numbers.
+    /// For a long identifier, tell the model to use a string.
+    ///
+    /// If a number is too large for a `Double`, such as `1e400`, the decoder throws an error.
     case double(Double)
     case string(String)
     /// Data that is encoded as a string that contains a data URL.
@@ -15,14 +24,27 @@ public enum Value: Hashable, Sendable {
     /// Use ``dataValue`` to read its content.
     case data(mimeType: String? = nil, Data)
     case array([Value])
-    case object([String: Value])
+    case object(Object)
+
+    /// A JSON object that contains values, and keeps the order of its keys.
+    public typealias Object = OrderedObject<Value>
 
     /// Create a `Value` from a `Codable` value.
+    ///
+    /// The objects in a `Value`, an ``Object``, an array of values, or a dictionary of values
+    /// keep the order of their keys.
+    /// An object in a value of another type has its keys in alphabetical order.
     /// - Parameter value: The codable value
     /// - Returns: A value
     public init<T: Codable>(_ value: T) throws {
         if let valueAsValue = value as? Value {
             self = valueAsValue
+        } else if let object = value as? Object {
+            self = .object(object)
+        } else if let object = value as? [String: Value] {
+            self = .object(Object(object))
+        } else if let array = value as? [Value] {
+            self = .array(array)
         } else {
             let data = try JSONEncoder().encode(value)
             self = try JSONDecoder().decode(Value.self, from: data)
@@ -89,9 +111,9 @@ public enum Value: Hashable, Sendable {
         return value
     }
 
-    /// Returns the `[String: Value]` value if the value is an `object`,
+    /// Returns the ``Object`` value if the value is an `object`,
     /// otherwise returns `nil`.
-    public var objectValue: [String: Value]? {
+    public var objectValue: Object? {
         guard case let .object(value) = self else { return nil }
         return value
     }
@@ -99,33 +121,65 @@ public enum Value: Hashable, Sendable {
 
 // MARK: - Codable
 
+/// The limit of 80 levels applies to each decoder and encoder.
+/// Without a limit, a text with many levels can stop the program, because it uses all of the stack.
 extension Value: Codable {
+    /// The number of objects and arrays that a value can contain one inside another.
+    ///
+    /// Each level needs up to 5 KB of the stack in a debug build,
+    /// and the thread of a task has 512 KB.
+    static let maximumDepth = 80
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
 
         if container.decodeNil() {
             self = .null
+        } else if let value = try? container.decode(String.self) {
+            // Strings are the most frequent values, and each attempt that fails takes time.
+            self = .string(value)
         } else if let value = try? container.decode(Bool.self) {
             self = .bool(value)
         } else if let value = try? container.decode(Int.self) {
             self = .int(value)
         } else if let value = try? container.decode(Double.self) {
             self = .double(value)
-        } else if let value = try? container.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? container.decode([Value].self) {
-            self = .array(value)
-        } else if let value = try? container.decode([String: Value].self) {
-            self = .object(value)
         } else {
-            throw DecodingError.dataCorruptedError(
-                in: container, debugDescription: "Value type not found")
+            // A decoder of the client has the order of the keys.
+            let isResponse = decoder.userInfo[JSONKeyOrder.userInfoKey] != nil
+            guard decoder.codingPath.count < (isResponse ? JSONKeyOrder.maximumDepth : Self.maximumDepth) else {
+                throw DecodingError.dataCorruptedError(
+                    in: container, debugDescription: "The value has too many levels of objects and arrays.")
+            }
+            do {
+                if (try? decoder.unkeyedContainer()) != nil {
+                    self = .array(try [Value](from: decoder))
+                } else {
+                    self = .object(try Object(from: decoder))
+                }
+            } catch DecodingError.typeMismatch {
+                throw DecodingError.dataCorruptedError(
+                    in: container, debugDescription: "Value type not found")
+            }
         }
     }
 
     public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
+        switch self {
+        case .array, .object:
+            guard encoder.codingPath.count < Self.maximumDepth else {
+                // The error does not contain the value, because its description needs much of the stack.
+                throw EncodingError.invalidValue(
+                    Self.self,
+                    .init(
+                        codingPath: encoder.codingPath,
+                        debugDescription: "The value has too many levels of objects and arrays."))
+            }
+        default:
+            break
+        }
 
+        var container = encoder.singleValueContainer()
         switch self {
         case .null:
             try container.encodeNil()
@@ -142,7 +196,7 @@ extension Value: Codable {
         case .array(let value):
             try container.encode(value)
         case .object(let value):
-            try container.encode(value)
+            try container.encode(value.dictionary)
         }
     }
 }
@@ -222,11 +276,7 @@ extension Value: ExpressibleByArrayLiteral {
 
 extension Value: ExpressibleByDictionaryLiteral {
     public init(dictionaryLiteral elements: (String, Value)...) {
-        var dictionary: [String: Value] = [:]
-        for (key, value) in elements {
-            dictionary[key] = value
-        }
-        self = .object(dictionary)
+        self = .object(Object(elements))
     }
 }
 

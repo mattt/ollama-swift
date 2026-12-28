@@ -1124,6 +1124,14 @@ The compiler does not find these changes:
 - **Text that looks like a data URL stays text.**
   A string such as `data:text/plain;base64,SGk=` in a response is a `Value.string`, not a `Value.data`.
   The property `dataValue` decodes it.
+- **Identifiers have a host.**
+  For `hf.co/user/model`, `Model.ID` has the host `hf.co`, the namespace `user`, and the model `model`.
+  Before, it had the namespace `hf.co` and the model `user/model`.
+  An identifier with an empty host, namespace, or model, such as `user/`, is not valid.
+  A literal or an interpolation that is not valid stops the program,
+  so use `Model.ID(rawValue:)` for text from a user.
+  Patterns ignore case, as `==` does.
+  A pattern without a host, such as `user/model`, now also matches `hf.co/user/model`.
 - **A complete schema for a tool keeps all of its keywords.**
   If the `parameters` of a `Tool` are a complete JSON Schema, version 1 removed keywords such as `$defs`.
 - **Saved responses contain dates as text.**

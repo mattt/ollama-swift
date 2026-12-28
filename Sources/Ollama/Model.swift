@@ -3,11 +3,27 @@ import class Foundation.ISO8601DateFormatter
 
 /// Namespace for model-related types and functionality.
 public enum Model {
-    /// An identifier in the form of "[namespace/]model[:tag]".
+    /// An identifier in the form of "[[host/]namespace/]model[:tag]".
     /// This structure is used to uniquely identify models in the Ollama ecosystem.
+    ///
+    /// ```swift
+    /// let id: Model.ID = "hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M"
+    /// id.host  // "hf.co"
+    /// id.namespace  // "bartowski"
+    /// id.model  // "Llama-3.2-1B-Instruct-GGUF"
+    /// id.tag  // "Q4_K_M"
+    /// ```
+    ///
+    /// A string literal or interpolation that is not a valid identifier stops the program.
+    /// Use ``init(rawValue:)`` for text that comes from a user.
     public struct ID: Hashable, Equatable, Comparable, RawRepresentable, CustomStringConvertible,
         ExpressibleByStringLiteral, ExpressibleByStringInterpolation, Codable, Sendable
     {
+        /// The optional host of the registry that has the model, such as `hf.co`.
+        ///
+        /// The host can include a scheme and a port.
+        public let host: String?
+
         /// The optional namespace of the model.
         /// Namespaces are used to organize models, often representing the creator or organization.
         public let namespace: String?
@@ -45,29 +61,33 @@ public enum Model {
         // MARK: RawRepresentable
 
         /// Initializes a `Model.ID` from a raw string value.
-        /// The raw value should be in the format `"[namespace/]model[:tag]"`.
+        /// The raw value should be in the format `"[[host/]namespace/]model[:tag]"`.
+        /// If the tag is empty, as in `"llama3.2:"`, the identifier has no tag.
+        ///
+        /// - Returns: `nil` if a different part of the identifier is empty, as in `"namespace/"`.
         public init?(rawValue: RawValue) {
-            let components = rawValue.split(separator: "/", maxSplits: 1)
-            let modelAndTag: [Substring]
+            // A host can also contain slashes and colons, so start from the end.
+            var components = rawValue.split(separator: "/", omittingEmptySubsequences: false)
+            let modelAndTag = components.removeLast()
+                .split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            let namespace = components.popLast()
+            let host = components.isEmpty ? nil : components.joined(separator: "/")
 
-            if components.count == 2 {
-                self.namespace = String(components[0])
-                modelAndTag = components[1].split(separator: ":", maxSplits: 1)
-            } else {
-                self.namespace = nil
-                modelAndTag = rawValue.split(separator: ":", maxSplits: 1)
+            guard let model = modelAndTag.first, !model.isEmpty, namespace != "", host != "" else {
+                return nil
             }
-
-            guard let model = modelAndTag.first else { return nil }
+            self.host = host
+            self.namespace = namespace.map(String.init)
             self.model = String(model)
-            self.tag = modelAndTag.count > 1 ? String(modelAndTag[1]) : nil
+            self.tag = modelAndTag.dropFirst().first.flatMap { $0.isEmpty ? nil : String($0) }
         }
 
         /// Returns the raw string representation of the `Model.ID`.
         public var rawValue: String {
+            let hostString = host.map { "\($0)/" } ?? ""
             let namespaceString = namespace.map { "\($0)/" } ?? ""
             let tagString = tag.map { ":\($0)" } ?? ""
-            return "\(namespaceString)\(model)\(tagString)"
+            return "\(hostString)\(namespaceString)\(model)\(tagString)"
         }
 
         // MARK: CustomStringConvertible
@@ -113,18 +133,18 @@ public enum Model {
         // MARK: Pattern Matching
 
         /// Defines the pattern matching operator for `Model.ID`.
-        /// This allows for partial matching based on namespace, model name, and tag.
+        /// This allows for partial matching based on host, namespace, model name, and tag.
+        /// The comparison is case-insensitive.
         public static func ~= (pattern: Model.ID, value: Model.ID) -> Bool {
-            if let patternNamespace = pattern.namespace, patternNamespace != value.namespace {
-                return false
+            func matches(_ pattern: String?, _ value: String?) -> Bool {
+                guard let pattern else { return true }
+                return value?.caseInsensitiveCompare(pattern) == .orderedSame
             }
-            if pattern.model != value.model {
-                return false
-            }
-            if let patternTag = pattern.tag, patternTag != value.tag {
-                return false
-            }
-            return true
+
+            return matches(pattern.host, value.host)
+                && matches(pattern.namespace, value.namespace)
+                && matches(pattern.model, value.model)
+                && matches(pattern.tag, value.tag)
         }
     }
 

@@ -229,6 +229,40 @@ struct ModelTests {
             let pattern4: Model.ID = "qwen2.5:7b"  // Different tag
             #expect(!(pattern4 ~= model))
         }
+
+        /// The parts are the same as those of `ParseNameBare` in Ollama's `types/model/name.go`,
+        /// but `ParseNameBare` has a separate part for a scheme such as `https`.
+        @Test(arguments: [
+            ("hf.co/user/model:tag", "hf.co", "user", "model", "tag"),
+            ("hf.co/user/model", "hf.co", "user", "model", nil),
+            (
+                "registry.example.com:5000/ns/model:tag", "registry.example.com:5000", "ns", "model",
+                "tag"
+            ),
+            ("https://reg.example.com/ns/model:tag", "https://reg.example.com", "ns", "model", "tag"),
+        ] as [(String, String?, String?, String, String?)])
+        func hostIsSeparateFromNamespace(
+            rawValue: String, host: String?, namespace: String?, model: String, tag: String?
+        ) throws {
+            let id = try #require(Model.ID(rawValue: rawValue))
+            #expect(id.host == host)
+            #expect(id.namespace == namespace)
+            #expect(id.model == model)
+            #expect(id.tag == tag)
+        }
+
+        @Test(arguments: [
+            ("Llama3.2:Latest", "llama3.2:latest", true),
+            ("llama3.2", "hf.co/user/Llama3.2:1b", true),
+            ("USER/llama3.2", "hf.co/user/llama3.2:1b", true),
+            ("hf.co/user/llama3.2", "HF.co/user/llama3.2:1b", true),
+            ("hf.co/user/llama3.2", "user/llama3.2:1b", false),
+            ("other/llama3.2", "hf.co/user/llama3.2", false),
+            ("llama3.2:1b", "llama3.2", false),
+        ] as [(Model.ID, Model.ID, Bool)])
+        func patternIgnoresCaseAndMatchesHost(pattern: Model.ID, value: Model.ID, matches: Bool) {
+            #expect((pattern ~= value) == matches)
+        }
         
         @Test
         func testModelIDHashable() throws {
@@ -386,5 +420,12 @@ struct ModelTests {
             #expect(sorted[4] == .tools)
             #expect(sorted[5] == .vision)
         }
+    }
+
+    @Test
+    func modelOrderIgnoresCase() {
+        let id: Model.ID = "llama3"
+        #expect(id < "Zephyr")
+        #expect(id > "LLAMA2")
     }
 }

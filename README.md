@@ -5,9 +5,9 @@ A Swift client library for interacting with the
 
 ## Requirements
 
-- Swift 5.7+
-- macOS 13+
-- [Ollama](https://ollama.com)
+- Swift 6.0+
+- macOS 13+, iOS 16+, Mac Catalyst 16+, tvOS 16+, watchOS 9+, or visionOS 1+
+- [Ollama](https://ollama.com), tested with v0.40.26
 
 ## Installation
 
@@ -16,8 +16,10 @@ A Swift client library for interacting with the
 Add the following to your `Package.swift` file:
 
 ```swift
-.package(url: "https://github.com/mattt/ollama-swift.git", from: "1.9.2")
+.package(url: "https://github.com/mattt/ollama-swift.git", from: "2.0.0")
 ```
+
+To update from version 1, see [Migrating to 2.0](#migrating-to-20).
 
 ## Usage
 
@@ -650,6 +652,22 @@ do {
     print("Error: \(error)")
 }
 ```
+
+## Migrating to 2.0
+
+Version 2.0 follows Ollama v0.40.26,
+and it makes room for later additions to the Ollama API.
+Most calls do not change.
+
+### Requirements
+
+Version 2.0 requires Swift 6.0 and, for Mac Catalyst, version 16.
+Your own package or app can continue to use the Swift 5 language mode.
+
+### `EmbedResponse` has optional properties
+
+The properties `totalDuration`, `loadDuration`, and `promptEvalCount` are now optional,
+because the server omits them when they are zero.
 
 ## License
 

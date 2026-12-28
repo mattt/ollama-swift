@@ -10,8 +10,8 @@ import Testing
 struct ClientTests {
     let ollama: Client
 
-    init() async {
-        ollama = await Client(host: Client.defaultHost)
+    init() {
+        ollama = Client(host: Client.defaultHost)
     }
 
     @Test
@@ -39,7 +39,7 @@ struct ClientTests {
 
     @Test
     func testGenerateStream() async throws {
-        let response = await ollama.generateStream(
+        let response = ollama.generateStream(
             model: "llama3.2",
             prompt: "Write a haiku about llamas."
         )
@@ -72,7 +72,7 @@ struct ClientTests {
             .user("Write a haiku about llamas."),
         ]
 
-        let response = try await ollama.chatStream(
+        let response = try ollama.chatStream(
             model: "llama3.2",
             messages: messages)
 
@@ -377,7 +377,7 @@ struct ClientTests {
             .user("What's the hex code for yellow?"),
         ]
 
-        let stream = try await ollama.chatStream(
+        let stream = try ollama.chatStream(
             model: "llama3.2",
             messages: messages,
             tools: [hexColorTool]
@@ -440,7 +440,7 @@ struct ClientTests {
     func testGenerateStreamWithThinking() async throws {
         // Test streaming with thinking enabled
         do {
-            let stream = await ollama.generateStream(
+            let stream = ollama.generateStream(
                 model: "deepseek-r1:8b",
                 prompt: "Count from 1 to 5. Show your reasoning.",
                 think: true
@@ -515,7 +515,7 @@ struct ClientTests {
 
         // Test streaming with thinking enabled
         do {
-            let stream = try await ollama.chatStream(
+            let stream = try ollama.chatStream(
                 model: "deepseek-r1:8b",
                 messages: messages,
                 think: true

@@ -3,7 +3,6 @@ import Testing
 
 @testable import Ollama
 
-@MainActor
 @Suite
 struct StreamingResponseTests {
     @Test(arguments: ["lf", "crlf", "eof", "single", "chunked"])

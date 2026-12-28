@@ -72,7 +72,7 @@ Generate text in a streaming fashion to receive responses in real-time:
 
 ```swift
 do {
-    let stream = await client.generateStream(
+    let stream = client.generateStream(
         model: "llama3.2",
         prompt: "Tell me a joke about Swift programming.",
         options: [
@@ -119,7 +119,7 @@ Stream chat responses to get real-time partial completions:
 
 ```swift
 do {
-    let stream = try await client.chatStream(
+    let stream = try client.chatStream(
         model: "llama3.2",
         messages: [
             .system("You are a helpful assistant."),
@@ -143,7 +143,7 @@ You can also stream chat responses when using tools:
 
 ```swift
 do {
-    let stream = try await client.chatStream(
+    let stream = try client.chatStream(
         model: "llama3.2",
         messages: [
             .system("You are a helpful assistant that can check the weather."),
@@ -658,16 +658,49 @@ do {
 Version 2.0 follows Ollama v0.40.26,
 and it makes room for later additions to the Ollama API.
 Most calls do not change.
+The compiler does not find the changes under [Changes in behavior](#changes-in-behavior),
+so read that section also if your code compiles.
 
 ### Requirements
 
 Version 2.0 requires Swift 6.0 and, for Mac Catalyst, version 16.
 Your own package or app can continue to use the Swift 5 language mode.
 
+### The client does not use the main actor
+
+`Client` was isolated to the main actor, so each response was decoded there.
+You can now use a client from any task without `await` for the main actor.
+If you extend `Client` with code for the main actor, isolate that code:
+
+```swift
+// Before
+extension Client {
+    func showVersion(in label: Label) async throws {
+        label.text = try await version().version
+    }
+}
+
+// After
+extension Client {
+    @MainActor
+    func showVersion(in label: Label) async throws {
+        label.text = try await version().version
+    }
+}
+```
+
 ### `EmbedResponse` has optional properties
 
 The properties `totalDuration`, `loadDuration`, and `promptEvalCount` are now optional,
 because the server omits them when they are zero.
+
+### Changes in behavior
+
+The compiler does not find these changes:
+
+- **Extensions of `Client` do not run on the main actor.**
+  In the Swift 5 language mode, the compiler does not always report this.
+  Add `@MainActor` to an extension that uses the state of your app.
 
 ## License
 

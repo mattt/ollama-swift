@@ -9,8 +9,10 @@ import Foundation
 /// This client provides methods to interact with the Ollama API,
 /// allowing you to generate text, chat, create embeddings, answer decision questions, and manage models.
 ///
-/// - SeeAlso: [Ollama API Documentation](https://github.com/ollama/ollama/blob/main/docs/api.md)
-@MainActor
+/// A client is safe to use from any task or actor.
+/// The client sends requests and decodes responses outside the main actor.
+///
+/// - SeeAlso: [Ollama API Documentation](https://docs.ollama.com/api)
 public final class Client: Sendable {
     /// The default host URL for the Ollama API.
     public static let defaultHost = URL(string: "http://localhost:11434")!
@@ -52,7 +54,7 @@ public final class Client: Sendable {
     }
 
     @usableFromInline
-    nonisolated static func makeDefaultSession() -> URLSession {
+    static func makeDefaultSession() -> URLSession {
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = nil
         return URLSession(configuration: configuration)

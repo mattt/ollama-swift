@@ -4,7 +4,6 @@
 
     @testable import Ollama
 
-    @MainActor
     @Suite(.serialized, .timeLimit(.minutes(1)))
     struct URLCacheTests {
         /// The kinds of requests that the client sends.
@@ -13,7 +12,6 @@
 
             var path: String { self == .get ? "/api/version" : "/api/generate" }
 
-            @MainActor
             func run(with client: Client) async throws {
                 switch self {
                 case .get:
@@ -32,7 +30,7 @@
         }
 
         /// Answers each request from the client. The responses have no `Cache-Control` field.
-        nonisolated private static func response(to request: LocalServer.Request) -> LocalServer.Response {
+        private static func response(to request: LocalServer.Request) -> LocalServer.Response {
             func line(_ text: String, done: Bool) -> String {
                 #"{"model":"m","created_at":"2026-12-01T00:00:00Z","response":"\#(text)","done":\#(done)}"# + "\n"
             }

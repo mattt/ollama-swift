@@ -161,6 +161,12 @@ struct ResponseContentTests {
     }
 
     @Test
+    func webResponses() {
+        #expect(Client.WebFetchResponse(title: "t", content: "c").title == "t")
+        #expect(throws: DecodingError.self) { try decode(Client.WebSearchResponse.self, "{}") }
+    }
+
+    @Test
     func embeddingsKeepTheirOrder() throws {
         let embeddings: Embeddings = [[1, 2], [3, 4]]
         #expect(embeddings.rawValue == [[1, 2], [3, 4]])

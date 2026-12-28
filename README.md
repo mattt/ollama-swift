@@ -83,6 +83,18 @@ that has letters and digits, but no separator, such as a space or a colon.
 Headers that describe a request, such as `Accept` and `User-Agent`, have no keys.
 The properties `response` and `signInURL` of an error contain what the server sent.
 
+The same client can search the web and read web pages:
+
+```swift
+let search = try await cloud.webSearch("What is new in Swift?", maxResults: 3)
+for result in search.results {
+    print("\(result.title): \(result.url)")
+}
+
+let page = try await cloud.webFetch("https://www.swift.org")
+print(page.content)
+```
+
 ### Handling errors
 
 If the server reports an error, the client throws a `Client.Error`

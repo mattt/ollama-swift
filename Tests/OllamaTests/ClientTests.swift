@@ -317,8 +317,7 @@ struct ClientTests {
         // The time limit cancels the task of a test, and a cancelled task sends no request.
         let deletion = await Task { try await ollama.deleteModel(name) }.result
         try result.get()
-        let isDeleted = try deletion.get()
-        #expect(isDeleted)
+        try deletion.get()
     }
 
     @Test
@@ -327,18 +326,17 @@ struct ClientTests {
         let messages: [Chat.Message] = [.user("Who are you?"), .assistant("It's-a me, Mario!")]
 
         try await deleting(name) {
-            let created = try await ollama.createModel(
+            try await ollama.createModel(
                 name: name, from: Live.embedModel.rawValue, system: "You are Mario.",
                 parameters: ["temperature": 0.7], messages: messages)
-            #expect(created)
 
             let model = try await ollama.showModel(name)
             #expect(model.parameters?.contains("temperature") == true)
 
             let copy: Model.ID = "\(name)-copy"
             try await deleting(copy) {
-                let copied = try await ollama.copyModel(source: name.rawValue, destination: copy.rawValue)
-                #expect(copied)
+                let result = try await ollama.copyModel(source: name.rawValue, destination: copy.rawValue)
+                #expect(result.status == "success")
             }
         }
 
@@ -352,7 +350,16 @@ struct ClientTests {
     @Test
     func testPullModel() async throws {
         // The server has the model, so it downloads nothing.
-        #expect(try await ollama.pullModel(Live.embedModel))
+        var last: Client.ProgressResponse?
+        for try await progress in ollama.pullModelStream(Live.embedModel) {
+            last = progress
+        }
+        #expect(last?.status == "success")
+
+        let error = await #expect(throws: Client.Error.self) {
+            try await ollama.pullModel("test-\(UUID().uuidString.lowercased())")
+        }
+        #expect(error?.message.isEmpty == false)
     }
 
     @Test

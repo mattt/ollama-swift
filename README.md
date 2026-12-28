@@ -662,30 +662,54 @@ Download a model from the Ollama library:
 
 ```swift
 do {
-    let success = try await client.pullModel("llama3.2")
-    if success {
-        print("Model successfully pulled")
-    } else {
-        print("Failed to pull model")
-    }
+    try await client.pullModel("llama3.2")
+    print("Model successfully pulled")
 } catch {
     print("Error: \(error)")
 }
+```
+
+Show the progress of the download:
+
+```swift
+for try await progress in client.pullModelStream("llama3.2") {
+    if let fraction = progress.fractionCompleted {
+        print("\(progress.status): \(fraction.formatted(.percent))")
+    } else {
+        print(progress.status)
+    }
+}
+```
+
+#### Creating a model
+
+Create a model from another model:
+
+```swift
+try await client.createModel(
+    name: "mario",
+    from: "llama3.2",
+    system: "You are Mario from Super Mario Bros.",
+    parameters: ["temperature": 1]
+)
 ```
 
 #### Pushing a model
 
 ```swift
 do {
-    let success = try await client.pushModel("mynamespace/mymodel:latest")
-    if success {
-        print("Model successfully pushed")
-    } else {
-        print("Failed to push model")
-    }
+    try await client.pushModel("mynamespace/mymodel:latest")
+    print("Model successfully pushed")
 } catch {
     print("Error: \(error)")
 }
+```
+
+#### Copying and deleting a model
+
+```swift
+try await client.copyModel(source: "llama3.2", destination: "llama3.2-backup")
+try await client.deleteModel("llama3.2-backup")
 ```
 
 ## Migrating to 2.0
@@ -700,6 +724,62 @@ so read that section also if your code compiles.
 
 Version 2.0 requires Swift 6.0 and, for Mac Catalyst, version 16.
 Your own package or app can continue to use the Swift 5 language mode.
+
+### Model operations throw errors
+
+`createModel`, `copyModel`, `deleteModel`, `pullModel`, and `pushModel` returned `false`
+if the server gave an error status, so the message from the server was lost.
+If the server gave an error after the status 200, they returned `true`.
+They now throw an error in both cases.
+As before, they also throw an error if the connection fails.
+
+`copyModel` returns a `ProgressResponse`.
+Its status is `success`, or a warning if the server copied only a part of the model.
+
+`createModel`, `pullModel`, and `pushModel` now read a stream,
+and they throw an error if the last status of the stream is not `success`.
+If your tests have their own server, it must send `{"status":"success"}`.
+Such a server must also read the name of the model from `model` instead of `name`
+in the requests of `createModel`, `deleteModel`, `pullModel`, `pushModel`, and `showModel`.
+
+```swift
+// Before
+if try await client.pullModel("llama3.2") {
+    print("Model successfully pulled")
+} else {
+    print("Failed to pull model")
+}
+
+// After
+do {
+    try await client.pullModel("llama3.2")
+    print("Model successfully pulled")
+} catch {
+    print("Failed to pull model: \(error)")
+}
+```
+
+The function `createModel(name:modelfile:path:)` is gone,
+because the server does not accept a Modelfile.
+Use `createModel(name:from:)`.
+
+```swift
+// Before
+let created = try await client.createModel(
+    name: "mario",
+    modelfile: """
+    FROM llama3.2
+    SYSTEM You are Mario from Super Mario Bros.
+    """
+)
+
+// After
+try await client.createModel(
+    name: "mario",
+    from: "llama3.2",
+    system: "You are Mario from Super Mario Bros."
+)
+```
 
 ### `Client.Error` is a structure
 
@@ -802,6 +882,9 @@ because the server omits them when they are zero.
 
 The compiler does not find these changes:
 
+- **Model operations throw errors.**
+  If your code ignores the result, as in `_ = try await client.deleteModel("old")`,
+  an error now stops the function. Catch the error where a failure is acceptable.
 - **Extensions of `Client` do not run on the main actor.**
   In the Swift 5 language mode, the compiler does not always report this.
   Add `@MainActor` to an extension that uses the state of your app.

@@ -198,15 +198,15 @@ struct StreamingResponseTests {
     @Test("A stream has one reader, also if its buffer contains objects", arguments: [0, 1, 3], [true, false])
     func secondReaderThrows(objects: Int, isFromServer: Bool) async throws {
         let states = ["pulling manifest", "verifying", "success"]
-        let stream: Client.ResponseStream<Status>
+        let stream: Client.ResponseStream<Client.ProgressResponse>
         if isFromServer {
             let server = StubServer(.lines(states.map { #"{"status":"\#($0)"}"# }))
-            stream = server.client().statusStream()
+            stream = server.client().pullModelStream("llama3.2")
             // The stream is complete before the first reader starts.
             while server.stoppedCount == 0 { try await Task.sleep(for: .milliseconds(1)) }
         } else {
             stream = Client.ResponseStream { continuation in
-                for status in states { continuation.yield(Status(status: status)) }
+                for status in states { continuation.yield(Client.ProgressResponse(status: status)) }
                 continuation.finish()
             }
         }
@@ -266,7 +266,7 @@ struct StreamingResponseTests {
     func streamWithoutServer() async throws {
         let stream = Client.ResponseStream { continuation in
             for status in ["pulling manifest", "success"] {
-                continuation.yield(Status(status: status))
+                continuation.yield(Client.ProgressResponse(status: status))
             }
             continuation.finish()
         }
@@ -303,7 +303,7 @@ struct StreamingResponseTests {
     func slowLoop() async throws {
         let expected = (0..<1000).map(String.init) + ["success"]
         let server = StubServer(.lines(expected.map { #"{"status":"\#($0)"}"# }))
-        let stream = server.client().statusStream()
+        let stream = server.client().pullModelStream("llama3.2")
         while server.stoppedCount == 0 { try await Task.sleep(for: .milliseconds(1)) }
 
         let states = try await stream.map(\.status).reduce(into: []) { $0.append($1) }
@@ -320,7 +320,7 @@ struct StreamingResponseTests {
     @Test("The function that a loop calls if the app requires a new system")
     func nextWithIsolation() async throws {
         let server = StubServer(.lines([#"{"status":"pulling manifest"}"#, #"{"status":"success"}"#]))
-        var iterator = server.client().statusStream().makeAsyncIterator()
+        var iterator = server.client().pullModelStream("llama3.2").makeAsyncIterator()
 
         #expect(try await iterator.next(isolation: #isolation)?.status == "pulling manifest")
         #expect(try await iterator.next(isolation: #isolation)?.status == "success")
@@ -331,7 +331,7 @@ struct StreamingResponseTests {
     func cancelledStreamWithoutServer() async throws {
         let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
         let stream = Client.ResponseStream { continuation in
-            continuation.yield(Status(status: "pulling manifest"))
+            continuation.yield(Client.ProgressResponse(status: "pulling manifest"))
         }
         let task = Task {
             for try await _ in stream { startedContinuation.yield() }
@@ -345,7 +345,7 @@ struct StreamingResponseTests {
     @Test
     func mainActorReadsStream() async throws {
         let line = #"{"status":"success"}"#
-        let stream = StubServer(.lines([line])).client().statusStream()
+        let stream = StubServer(.lines([line])).client().pullModelStream("llama3.2")
         var states: [String] = []
         for try await progress in stream {
             MainActor.assertIsolated()
@@ -379,18 +379,6 @@ struct StreamingResponseTests {
             }
         }
         return (text, done, counts)
-    }
-}
-
-/// An object with only a status.
-private struct Status: Decodable, Sendable {
-    var status: String
-}
-
-extension Client {
-    /// A stream that is complete after the status `success`.
-    fileprivate func statusStream() -> ResponseStream<Status> {
-        fetchStream(.post, "/api/test", params: [:]) { $0.status == "success" }
     }
 }
 

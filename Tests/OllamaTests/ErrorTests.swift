@@ -58,20 +58,22 @@ struct ErrorTests {
         "The server can report an error after it sent the status 200",
         arguments: [
             // A complete response can also contain an error.
-            (#"{"version":"0.40.26","error":"failure"}"#, "failure"),
-            (#"{"error":"failure","version":"0.40.26"}"#, "failure"),
-            (#"{"version":"0.40.26","error":{"message":"failure","code":1}}"#, "failure"),
+            (#"{"status":"success","error":"failure"}"#, "failure"),
+            (#"{"error":"failure","status":"success"}"#, "failure"),
+            (#"{"status":"success","error":{"message":"failure","code":1}}"#, "failure"),
             // The key can have escape sequences.
-            (#"{"version":"0.40.26","\u0065rror":"failure"}"#, "failure"),
-            (#"{"version":"0.40.26","err\u006Fr":"failure"}"#, "failure"),
-            (#"{"version":"0.40.26","error":{"code":1}}"#, #"{"version":"0.40.26","error":{"code":1}}"#),
-            (#"{"version":"0.40.26","error":true}"#, #"{"version":"0.40.26","error":true}"#),
+            (#"{"status":"success","\u0065rror":"failure"}"#, "failure"),
+            (#"{"status":"success","err\u006Fr":"failure"}"#, "failure"),
+            (#"{"status":"success","error":{"code":1}}"#, #"{"status":"success","error":{"code":1}}"#),
+            (#"{"status":"success","error":true}"#, #"{"status":"success","error":true}"#),
         ])
     func reportsErrorObjectWithStatus200(json: String, message: String) async throws {
         let client = StubServer(.lines([json])).client()
         let requests: [@Sendable () async throws -> Void] = [
-            { _ = try await client.version() },
-            { for try await _ in client.generateStream(model: "m", prompt: "") {} },
+            { try await client.copyModel(source: "a", destination: "b") },
+            // The client does not decode the response of this request.
+            { try await client.deleteModel("a") },
+            { try await client.pullModel("a") },
         ]
         for (index, request) in requests.enumerated() {
             let error = await #expect(throws: Client.Error.self, "request \(index)") { try await request() }
@@ -88,22 +90,22 @@ struct ErrorTests {
             #""digest":"{\"error\":\"failure\"}""#, #""details":{"error":"failure"}"#,
         ])
     func acceptsResponseWithoutError(member: String) async throws {
-        let client = StubServer(.lines([#"{"version":"0.40.26",\#(member)}"#])).client()
-        #expect(try await client.version().version == "0.40.26")
+        let client = StubServer(.lines([#"{"status":"success",\#(member)}"#])).client()
+        #expect(try await client.copyModel(source: "a", destination: "b").status == "success")
+        try await client.deleteModel("a")
+        try await client.pullModel("a")
     }
 
     @Test(arguments: [300, 304, 399])
     func rejectsOtherStatus(status: Int) async throws {
-        let server = StubServer(.json(#"{"version":"0.40.26"}"#, status: status))
+        let server = StubServer(.json(#"{"status":"success"}"#, status: status))
         let client = server.client()
 
         let error = await #expect(throws: Client.Error.self) {
-            try await client.version()
+            try await client.copyModel(source: "a", destination: "b")
         }
         #expect(error?.statusCode == status)
-        let streamError = await #expect(throws: Client.Error.self) {
-            for try await _ in client.generateStream(model: "m", prompt: "") {}
-        }
+        let streamError = await #expect(throws: Client.Error.self) { try await client.pullModel("a") }
         #expect(streamError?.statusCode == status)
     }
 
@@ -148,7 +150,9 @@ struct ErrorTests {
         { _ = try await $0.version() },
         { _ = try await $0.chat(model: "llama3.2", messages: [.user("Hi")]) },
         { for try await _ in $0.chatStream(model: "llama3.2", messages: [.user("Hi")]) {} },
-        { _ = try await $0.deleteModel("llama3.2") },
+        { try await $0.deleteModel("llama3.2") },
+        { try await $0.pullModel("llama3.2") },
+        { try await $0.pushModel("llama3.2") },
     ]
 
     @Test(arguments: requests.indices)
@@ -183,7 +187,7 @@ struct ErrorTests {
         let client = server.client()
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return client.generateStream(model: "llama3.2", prompt: "Hi")
+            return client.pullModelStream("llama3.2")
         }
         let stream = await task.value
         await #expect(throws: CancellationError.self) { for try await _ in stream {} }
@@ -224,7 +228,7 @@ struct ErrorTests {
         let empty = await #expect(throws: Client.Error.self) { try await server.client().version() }
         #expect(empty?.statusCode == 200)
         let incomplete = await #expect(throws: Client.Error.self) {
-            for try await _ in server.client().generateStream(model: "m", prompt: "") {}
+            try await server.client().pullModel("m")
         }
         #expect(incomplete?.statusCode == 200)
         #expect(

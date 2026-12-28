@@ -34,8 +34,8 @@ extension Client {
         ///
         /// ```swift
         /// let stream = Client.ResponseStream { continuation in
-        ///     continuation.yield("Hello")
-        ///     continuation.yield(" world")
+        ///     continuation.yield(Client.ProgressResponse(status: "pulling manifest"))
+        ///     continuation.yield(Client.ProgressResponse(status: "success"))
         ///     continuation.finish()
         /// }
         /// ```

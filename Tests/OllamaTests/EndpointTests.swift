@@ -41,22 +41,42 @@ struct EndpointTests {
         _ = try await client.embed(model: "m", input: "a")
         _ = try await client.showModel("m")
         _ = try await client.systemOne(model: "m", state: "s", questions: [:])
-        #expect(try await client.createModel(name: "m", from: "f"))
-        #expect(try await client.copyModel(source: "a", destination: "b"))
-        #expect(try await client.pullModel("m"))
-        #expect(try await client.pushModel("m"))
+        try await client.createModel(name: "m", from: "f")
+        try await client.copyModel(source: "a", destination: "b")
+        try await client.pullModel("m")
+        for try await _ in client.pullModelStream("m") {}
+        try await client.pushModel("m")
+        for try await _ in client.pushModelStream("m") {}
 
         #expect(
             server.requests.map { "\($0.method) \($0.path)" } == [
                 "GET /api/tags", "GET /api/ps", "GET /api/version", "POST /api/generate",
                 "POST /api/generate", "POST /api/chat", "POST /api/chat", "POST /api/embed",
                 "POST /api/show", "POST /v1/systemone", "POST /api/create", "POST /api/copy",
-                "POST /api/pull", "POST /api/push",
+                "POST /api/pull", "POST /api/pull", "POST /api/push", "POST /api/push",
             ])
         #expect(server.requests.prefix(3).allSatisfy { $0.body.isEmpty })
         #expect(server.requests.allSatisfy { $0.headers["Accept"] == "application/json" })
         #expect(
             server.requests.dropFirst(3).allSatisfy { $0.headers["Content-Type"] == "application/json" })
+    }
+
+    @Test
+    func insecureIsForwarded() async throws {
+        let server = StubServer(.lines([#"{"status":"success"}"#]))
+        let client = server.client()
+        try await client.pullModel("m")
+        try await client.pushModel("m")
+        for try await _ in client.pullModelStream("m") {}
+        for try await _ in client.pushModelStream("m") {}
+        try await client.pullModel("m", insecure: true)
+        try await client.pushModel("m", insecure: true)
+        for try await _ in client.pullModelStream("m", insecure: true) {}
+        for try await _ in client.pushModelStream("m", insecure: true) {}
+
+        #expect(
+            server.requests.map { $0.json["insecure"] as? Bool }
+                == [false, false, false, false, true, true, true, true])
     }
 
     @MainActor

@@ -117,16 +117,6 @@ public final class Client: Sendable {
         _ path: String,
         params: [String: Value]? = nil
     ) async throws -> T {
-        if T.self == Bool.self {
-            // If T is Bool, the result is whether the server accepts the request.
-            do {
-                try await send(method, path, params: params)
-                return true as! T
-            } catch let error as Error where error.code == .serverError {
-                return false as! T
-            }
-        }
-
         let (data, response) = try await send(method, path, params: params)
         guard !data.isEmpty else {
             var error = Error(.invalidResponse, message: "The response has no body.")
@@ -1066,6 +1056,65 @@ extension Client {
     }
 }
 
+// MARK: - Progress
+
+extension Client {
+    /// The progress of a request that pulls, pushes, or creates a model.
+    public struct ProgressResponse: Hashable, Codable, Sendable {
+        /// A description of the current step, such as `pulling manifest`.
+        ///
+        /// The server can add or change these descriptions,
+        /// so show them to the user but do not depend on their text.
+        /// The last status of a complete request is `success`.
+        public var status: String
+
+        /// The digest of the layer that the server transfers.
+        public var digest: String?
+
+        /// The size of the layer in bytes.
+        public var total: Int64?
+
+        /// The number of bytes that the server transferred.
+        ///
+        /// The server omits this value when it is zero.
+        /// The value can decrease when the server repeats a part of the transfer.
+        public var completed: Int64?
+
+        /// Creates a progress object.
+        ///
+        /// - Parameter status: A description of the current step.
+        public init(status: String) {
+            self.status = status
+        }
+
+        /// The part of the current layer that the server transferred, from 0 to 1,
+        /// or `nil` if the current step does not transfer a layer.
+        ///
+        /// A model can have more than one layer.
+        public var fractionCompleted: Double? {
+            guard let total, total > 0 else { return nil }
+            return Double(completed ?? 0) / Double(total)
+        }
+
+        fileprivate var isSuccess: Bool { status == "success" }
+    }
+
+    private func progressStream(
+        _ path: String, params: [String: Value]
+    ) -> ResponseStream<ProgressResponse> {
+        fetchStream(.post, path, params: params) { $0.isSuccess }
+    }
+
+    /// Sends a request and waits until its progress stream is complete.
+    ///
+    /// The request uses a stream, because a response without a stream
+    /// sends no data until the server completes the work,
+    /// and `URLSession` stops a request that receives no data.
+    private func waitForSuccess(_ path: String, params: [String: Value]) async throws {
+        for try await _ in progressStream(path, params: params) {}
+    }
+}
+
 // MARK: - Create Model
 
 extension Client {
@@ -1076,10 +1125,11 @@ extension Client {
     ///   - from: The name of an existing model to create the new model from.
     ///   - system: A system prompt for the new model.
     ///   - template: A prompt template for the new model.
+    ///     Many models have a built-in renderer or a chat template in their file.
+    ///     For a chat with such a model, the server can ignore this template and does not report it.
     ///   - parameters: Model parameters, such as `temperature`.
     ///   - messages: Message history to include in the new model.
-    /// - Returns: `true` if the model was successfully created, otherwise `false`.
-    /// - Throws: An error if the request fails.
+    /// - Throws: An error if the server cannot create the model.
     public func createModel(
         name: Model.ID,
         from: String,
@@ -1087,13 +1137,11 @@ extension Client {
         template: String? = nil,
         parameters: [String: Value]? = nil,
         messages: [Chat.Message]? = nil
-    )
-        async throws -> Bool
-    {
+    ) async throws {
         var params: [String: Value] = [
             "model": .string(name.rawValue),
+            "stream": true,
             "from": .string(from),
-            "stream": false,
         ]
         if let system {
             params["system"] = .string(system)
@@ -1107,37 +1155,7 @@ extension Client {
         if let messages {
             params["messages"] = try Value(messages)
         }
-        return try await fetch(.post, "/api/create", params: params)
-    }
-
-    /// Creates a model from a Modelfile.
-    ///
-    /// - Parameters:
-    ///   - name: The name of the model to create.
-    ///   - modelfile: The contents of the Modelfile.
-    ///   - path: The path to the Modelfile.
-    /// - Returns: `true` if the model was successfully created, otherwise `false`.
-    /// - Throws: An error if the request fails.
-    @available(
-        *, deprecated,
-        message:
-            "Ollama no longer accepts a Modelfile here. Use createModel(name:from:system:template:parameters:messages:)."
-    )
-    public func createModel(
-        name: Model.ID,
-        modelfile: String? = nil,
-        path: String? = nil
-    )
-        async throws -> Bool
-    {
-        var params: [String: Value] = ["name": .string(name.rawValue)]
-        if let modelfile = modelfile {
-            params["modelfile"] = .string(modelfile)
-        }
-        if let path = path {
-            params["path"] = .string(path)
-        }
-        return try await fetch(.post, "/api/create", params: params)
+        try await waitForSuccess("/api/create", params: params)
     }
 }
 
@@ -1149,14 +1167,19 @@ extension Client {
     /// - Parameters:
     ///   - source: The name of the source model.
     ///   - destination: The name of the destination model.
-    /// - Returns: `true` if the model was successfully copied, otherwise `false`.
-    /// - Throws: An error if the request fails.
-    public func copyModel(source: String, destination: String) async throws -> Bool {
+    /// - Returns: The result of the copy.
+    ///   The status is `success`, or a warning if the server copied only a part of the model.
+    /// - Throws: An error if the server cannot copy the model.
+    @discardableResult
+    public func copyModel(source: String, destination: String) async throws -> ProgressResponse {
         let params: [String: Value] = [
             "source": .string(source),
             "destination": .string(destination),
         ]
-        return try await fetch(.post, "/api/copy", params: params)
+        let (data, response) = try await send(.post, "/api/copy", params: params)
+        // Ollama v0.35.0 and earlier versions send no body.
+        guard !data.isEmpty else { return ProgressResponse(status: "success") }
+        return try decode(ProgressResponse.self, from: data, response: response)
     }
 }
 
@@ -1166,10 +1189,9 @@ extension Client {
     /// Deletes a model and its data.
     ///
     /// - Parameter id: The name of the model to delete.
-    /// - Returns: `true` if the model was successfully deleted, otherwise `false`.
-    /// - Throws: An error if the operation fails.
-    public func deleteModel(_ id: Model.ID) async throws -> Bool {
-        return try await fetch(.delete, "/api/delete", params: ["name": .string(id.rawValue)])
+    /// - Throws: An error if the server cannot delete the model.
+    public func deleteModel(_ id: Model.ID) async throws {
+        try await send(.delete, "/api/delete", params: ["model": .string(id.rawValue)])
     }
 }
 
@@ -1178,25 +1200,53 @@ extension Client {
 extension Client {
     /// Downloads a model from the Ollama library.
     ///
+    /// To show the progress of the download, use ``pullModelStream(_:insecure:)``.
+    ///
     /// - Parameters:
     ///   - id: The name of the model to pull.
-    ///   - insecure: If true, allows insecure connections to the library. Only use this if you are pulling from your own library during development.
-    /// - Returns: `true` if the model was successfully pulled, otherwise `false`.
-    /// - Throws: An error if the operation fails.
+    ///   - insecure: If true, the server uses HTTP without encryption to connect to the library. Only use this if you are pulling from your own library during development.
+    /// - Throws: An error if the server cannot pull the model.
     ///
     /// - Note: Cancelled pulls are resumed from where they left off, and multiple calls will share the same download progress.
     public func pullModel(
         _ id: Model.ID,
         insecure: Bool = false
-    )
-        async throws -> Bool
-    {
-        let params: [String: Value] = [
-            "name": .string(id.rawValue),
+    ) async throws {
+        try await waitForSuccess("/api/pull", params: createTransferParams(id, insecure: insecure))
+    }
+
+    /// Downloads a model from the Ollama library, and reports the progress.
+    ///
+    /// ```swift
+    /// for try await progress in client.pullModelStream("llama3.2") {
+    ///     if let fraction = progress.fractionCompleted {
+    ///         print("\(progress.status): \(fraction.formatted(.percent))")
+    ///     } else {
+    ///         print(progress.status)
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - id: The name of the model to pull.
+    ///   - insecure: If true, the server uses HTTP without encryption to connect to the library. Only use this if you are pulling from your own library during development.
+    /// - Returns: A stream of progress objects.
+    ///   The stream throws an error if the server cannot pull the model.
+    ///
+    /// - Note: Cancelled pulls are resumed from where they left off, and multiple calls will share the same download progress.
+    public func pullModelStream(
+        _ id: Model.ID,
+        insecure: Bool = false
+    ) -> ResponseStream<ProgressResponse> {
+        progressStream("/api/pull", params: createTransferParams(id, insecure: insecure))
+    }
+
+    private func createTransferParams(_ id: Model.ID, insecure: Bool) -> [String: Value] {
+        [
+            "model": .string(id.rawValue),
             "insecure": .bool(insecure),
-            "stream": false,
+            "stream": true,
         ]
-        return try await fetch(.post, "/api/pull", params: params)
     }
 }
 
@@ -1205,25 +1255,35 @@ extension Client {
 extension Client {
     /// Uploads a model to a model library.
     ///
+    /// To show the progress of the upload, use ``pushModelStream(_:insecure:)``.
+    ///
     /// - Parameters:
     ///   - id: The name of the model to push in the form of "namespace/model:tag".
-    ///   - insecure: If true, allows insecure connections to the library. Only use this if you are pushing to your library during development.
-    /// - Returns: `true` if the model was successfully pushed, otherwise `false`.
-    /// - Throws: An error if the operation fails.
+    ///   - insecure: If true, the server uses HTTP without encryption to connect to the library. Only use this if you are pushing to your library during development.
+    /// - Throws: An error if the server cannot push the model.
     ///
-    /// - Note: Requires registering for ollama.ai and adding a public key first.
+    /// - Note: Requires an account on ollama.com and a public key that you add to it first.
     public func pushModel(
         _ id: Model.ID,
         insecure: Bool = false
-    )
-        async throws -> Bool
-    {
-        let params: [String: Value] = [
-            "name": .string(id.rawValue),
-            "insecure": .bool(insecure),
-            "stream": false,
-        ]
-        return try await fetch(.post, "/api/push", params: params)
+    ) async throws {
+        try await waitForSuccess("/api/push", params: createTransferParams(id, insecure: insecure))
+    }
+
+    /// Uploads a model to a model library, and reports the progress.
+    ///
+    /// - Parameters:
+    ///   - id: The name of the model to push in the form of "namespace/model:tag".
+    ///   - insecure: If true, the server uses HTTP without encryption to connect to the library. Only use this if you are pushing to your library during development.
+    /// - Returns: A stream of progress objects.
+    ///   The stream throws an error if the server cannot push the model.
+    ///
+    /// - Note: Requires an account on ollama.com and a public key that you add to it first.
+    public func pushModelStream(
+        _ id: Model.ID,
+        insecure: Bool = false
+    ) -> ResponseStream<ProgressResponse> {
+        progressStream("/api/push", params: createTransferParams(id, insecure: insecure))
     }
 }
 
@@ -1291,7 +1351,7 @@ extension Client {
     /// - Throws: An error if the request fails or the response cannot be decoded.
     public func showModel(_ id: Model.ID) async throws -> ShowModelResponse {
         let params: [String: Value] = [
-            "name": .string(id.rawValue)
+            "model": .string(id.rawValue)
         ]
 
         return try await fetch(.post, "/api/show", params: params)

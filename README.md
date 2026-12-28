@@ -874,6 +874,7 @@ if let duration = response.totalDuration {
 ### Dates are `Date` values
 
 The properties `modifiedAt` of a model and `expiresAt` of a running model were strings.
+In addition, the property `model` of a running model is a `Model.ID`. Its `rawValue` is the string.
 
 ```swift
 // Before
@@ -995,7 +996,25 @@ let content = Value.string(url).dataValue?.1
 
 ### Changes to initializers and references
 
-The durations and dates in the initializers of responses have the new types.
+These changes affect code that creates a response, such as a test or a preview:
+
+- `ListModelsResponse.Model` requires `model`, the identifier of the model.
+- The parameters `capabilities` of `ListModelsResponse.Model`
+  and `promptEvalCachedCount` of `ChatResponse` and `GenerateResponse`, which version 1.10 added, are gone.
+  Create the object, and then set the property.
+- The durations and dates have the new types.
+
+```swift
+// Before
+let model = Client.ListModelsResponse.Model(
+    name: "llama3.2:latest", modifiedAt: "2025-10-26T17:15:24Z", size: 2_019_393_189,
+    digest: "a80c4f17acd5", details: details)
+
+// After
+let model = Client.ListModelsResponse.Model(
+    name: "llama3.2:latest", model: "llama3.2:latest", modifiedAt: Date(), size: 2_019_393_189,
+    digest: "a80c4f17acd5", details: details)
+```
 
 `Client.init` has one more parameter.
 A reference to it, such as `Client.init(session:host:userAgent:)`, does not compile.
@@ -1073,8 +1092,9 @@ The compiler does not find these changes:
   A response that you encode has its dates in the format of Ollama.
   The date strategy of the encoder has no effect, and version 1 cannot read these dates by default.
   Version 2 reads responses that version 1 saved. Use the default key strategies for both.
-- **`Client.Error` is a `LocalizedError`.**
-  If you added this conformance, remove yours, because Swift ignores it.
+- **Types have more conformances.**
+  All responses are `Hashable` and `Codable`, and `Client.Error` is a `LocalizedError`.
+  If you added one of these conformances, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.
 
 ## License

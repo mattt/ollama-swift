@@ -101,7 +101,7 @@ struct ClientTests {
             model: Live.chatModel, prompt: "", keepAlive: .minutes(10))
 
         let running = try #require(
-            try await ollama.listRunningModels().models.first { $0.model == Live.chatModel.rawValue })
+            try await ollama.listRunningModels().models.first { $0.model == Live.chatModel })
         #expect(running.size > 0)
         #expect(running.contextLength ?? 0 > 0)
         let seconds = running.expiresAt.timeIntervalSinceNow
@@ -110,12 +110,12 @@ struct ClientTests {
         _ = try await ollama.chat(
             model: Live.chatModel, messages: [], keepAlive: .forever)
         let expiresAt = try await ollama.listRunningModels().models
-            .first { $0.model == Live.chatModel.rawValue }?.expiresAt
+            .first { $0.model == Live.chatModel }?.expiresAt
         #expect(try #require(expiresAt) > Date(timeIntervalSinceNow: 200 * 365 * 86_400))
 
         _ = try await ollama.generate(model: Live.chatModel, prompt: "", keepAlive: .none)
         let models = try await ollama.listRunningModels().models
-        #expect(!models.contains { $0.model == Live.chatModel.rawValue })
+        #expect(!models.contains { $0.model == Live.chatModel })
     }
 
     @Test
@@ -305,12 +305,12 @@ struct ClientTests {
         let models = try await ollama.listModels().models
         #expect(!models.isEmpty)
 
-        let model = try #require(models.first { $0.name == Live.chatModel.rawValue })
+        let model = try #require(models.first { $0.model == Live.chatModel })
         #expect(model.capabilities?.isSuperset(of: [.completion, .vision, .tools, .thinking]) == true)
         #expect(model.modifiedAt < Date())
 
         for model in models {
-            let information = try await ollama.showModel(#require(Model.ID(rawValue: model.name)))
+            let information = try await ollama.showModel(model.model)
             #expect(!information.modelfile.isEmpty)
             #expect(!information.info.isEmpty)
             #expect(information.capabilities == model.capabilities)

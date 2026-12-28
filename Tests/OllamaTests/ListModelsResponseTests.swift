@@ -56,12 +56,13 @@ struct ListModelsResponseTests {
 
     /// The example responses of the documentation: docs/api.md:1371-1405 and :1784-1810
     @Test
-    func decodesDates() throws {
+    func decodesDatesAndIdentifiers() throws {
         let tags = """
             {"models":[{"name":"deepseek-r1:latest","model":"deepseek-r1:latest","modified_at":"2025-05-10T08:06:48.639712648-07:00","size":4683075271,"digest":"0a8c266910232fd3291e71e5ba1e058cc5af9d411192cf88b6d30e92b6e73163","details":{"parent_model":"","format":"gguf","family":"qwen2","families":["qwen2"],"parameter_size":"7.6B","quantization_level":"Q4_K_M"}}]}
             """
         let model = try #require(
             try JSONDecoder().decode(Client.ListModelsResponse.self, from: Data(tags.utf8)).models.first)
+        #expect(model.model == "deepseek-r1:latest")
         #expect(model.modifiedAt == Date(rfc3339: "2025-05-10T15:06:48.639712648Z"))
 
         let ps = """
@@ -69,7 +70,21 @@ struct ListModelsResponseTests {
             """
         let running = try #require(
             try JSONDecoder().decode(Client.ListRunningModelsResponse.self, from: Data(ps.utf8)).models.first)
+        #expect(running.model == "mistral:latest")
         #expect(running.expiresAt == Date(rfc3339: "2024-06-04T21:38:31.83753Z"))
         #expect(running.details.families == nil)
+    }
+
+    @Test("JSON that version 1.9.3 encoded")
+    func decodesModelWithoutIdentifier() throws {
+        let json = #"""
+            {"models":[{"name":"llama3.2:latest","modified_at":"2025-05-04T17:37:44.706015396-07:00","size":2019393189,"digest":"a80c4f17","details":{"format":"gguf","family":"llama","parameter_size":"3.2B","quantization_level":"Q4_K_M"}}]}
+            """#
+        let response = try JSONDecoder().decode(
+            Client.ListModelsResponse.self, from: Data(json.utf8))
+
+        #expect(response.models.first?.name == "llama3.2:latest")
+        #expect(response.models.first?.model == "llama3.2:latest")
+        #expect(response.models.first?.size == 2_019_393_189)
     }
 }

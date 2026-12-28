@@ -133,22 +133,22 @@ public enum Model {
     /// Represents additional information about a model.
     public struct Details: Hashable, Codable, Sendable {
         /// The format of the model file (e.g., "gguf").
-        public let format: String
+        public var format: String
 
         /// The primary family or architecture of the model (e.g., "llama").
-        public let family: String
+        public var family: String
 
         /// Additional families or architectures the model belongs to, if any.
-        public let families: [String]?
+        public var families: [String]?
 
         /// The parameter size of the model (e.g., "7B", "13B").
-        public let parameterSize: String
+        public var parameterSize: String
 
         /// The quantization level of the model (e.g., "Q4_0").
-        public let quantizationLevel: String
+        public var quantizationLevel: String
 
         /// The parent model, if this model is derived from another.
-        public let parentModel: String?
+        public var parentModel: String?
 
         /// Coding keys for mapping JSON keys to struct properties.
         enum CodingKeys: String, CodingKey {
@@ -159,6 +159,7 @@ public enum Model {
         }
 
         /// Creates a model details object.
+        ///
         /// - Parameters:
         ///   - format: The format of the model file (e.g., "gguf").
         ///   - family: The primary family or architecture of the model (e.g., "llama").

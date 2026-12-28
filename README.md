@@ -945,6 +945,28 @@ let isTokyo = call.function.arguments.dictionary == ["city": "Tokyo", "unit": "c
 This comparison ignores the order of one object.
 For an object in this object, compare the `dictionary` of that object also.
 
+### Roles are open
+
+`Chat.Message.Role` is a structure, because Ollama can add roles.
+A `switch` over a role needs a default case, `Role(rawValue:)` does not return an optional,
+and `Role.allCases` is gone.
+
+```swift
+// Before
+switch message.role {
+case .user: print("You")
+case .assistant: print("Model")
+case .system, .tool: break
+}
+
+// After
+switch message.role {
+case .user: print("You")
+case .assistant: print("Model")
+default: break
+}
+```
+
 ### The client does not use the main actor
 
 `Client` was isolated to the main actor, so each response was decoded there.
@@ -1016,9 +1038,21 @@ let model = Client.ListModelsResponse.Model(
     digest: "a80c4f17acd5", details: details)
 ```
 
-`Client.init` has one more parameter.
-A reference to it, such as `Client.init(session:host:userAgent:)`, does not compile.
-Use a closure instead.
+Some functions and initializers have more parameters or overloads.
+A reference to one of them,
+such as `Client.init(session:host:userAgent:)` or `Chat.Message.tool`,
+can stop compiling or have a different type, also if the reference has its labels.
+Use a closure instead:
+
+```swift
+// Before
+let messages = ["18.5 °C", "cloudy"].map(Chat.Message.tool)
+let calls = functions.map(Chat.Message.ToolCall.init(function:))
+
+// After
+let messages = ["18.5 °C", "cloudy"].map { Chat.Message.tool($0) }
+let calls = functions.map { Chat.Message.ToolCall(function: $0) }
+```
 
 ### Changes in behavior
 
@@ -1072,6 +1106,9 @@ The compiler does not find these changes:
 - **Dates must have the format of RFC 3339.**
   The strategy `iso8601WithFractionalSeconds` throws an error for a day that is not in the calendar,
   such as February 29, 2023, for the hour 24, and for `UTC` instead of `Z`.
+- **Each text is a role.**
+  `Role(rawValue:)` and `Chat.Message.init(from:)` accept a role that has no constant.
+  To check a role, compare it with the constants.
 - **A `userAgent` that is not valid stops each request.**
   If it contains a line break or a character that is not in Latin-1,
   the client throws an error with the code `.invalidRequest`.
@@ -1093,7 +1130,8 @@ The compiler does not find these changes:
   The date strategy of the encoder has no effect, and version 1 cannot read these dates by default.
   Version 2 reads responses that version 1 saved. Use the default key strategies for both.
 - **Types have more conformances.**
-  All responses are `Hashable` and `Codable`, and `Client.Error` is a `LocalizedError`.
+  All responses are `Hashable` and `Codable`, `Client.Error` is a `LocalizedError`,
+  and `Chat.Message.Role` is `CustomStringConvertible`.
   If you added one of these conformances, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.
 

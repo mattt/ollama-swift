@@ -1,36 +1,55 @@
 import struct Foundation.Data
-import struct Foundation.Date
-import struct Foundation.TimeInterval
 
 /// Namespace for chat-related types and functionality.
 public enum Chat {
     /// Represents a message in a chat conversation.
     public struct Message: Hashable, Sendable {
         /// The role of the message sender.
-        public enum Role: String, Hashable, CaseIterable, Codable, Sendable {
+        ///
+        /// A model can define other roles than the ones that have a constant.
+        /// To use one, create it from its name, such as `Role(rawValue: "developer")`.
+        public struct Role: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+            public let rawValue: String
+
+            public init(rawValue: String) {
+                self.rawValue = rawValue
+            }
+
+            public var description: String { rawValue }
+
             /// A system message.
-            case system
+            public static let system = Role(rawValue: "system")
 
             /// A message from the user.
-            case user
+            public static let user = Role(rawValue: "user")
 
             /// A message from the AI assistant.
-            case assistant
+            public static let assistant = Role(rawValue: "assistant")
 
             /// The result of calling a tool.
-            case tool
+            public static let tool = Role(rawValue: "tool")
         }
 
-        /// Represents a function call made by a tool
+        /// Represents a function that the model asks you to call
         public struct ToolCall: Hashable, Codable, Sendable {
             /// Represents the function details for a tool call
             public struct Function: Hashable, Codable, Sendable {
+                /// The position of the call in the response, if provided by the server.
+                ///
+                /// The position continues to count through all objects of a streamed response.
+                public var index: Int?
+
                 /// The name of the function
-                public let name: String
+                public var name: String
 
                 /// The arguments passed to the function
-                public let arguments: Value.Object
+                public var arguments: Value.Object
 
+                /// Creates a function call.
+                ///
+                /// - Parameters:
+                ///   - name: The name of the function.
+                ///   - arguments: The arguments to pass to the function.
                 public init(name: String, arguments: Value.Object) {
                     self.name = name
                     self.arguments = arguments
@@ -39,12 +58,12 @@ public enum Chat {
 
             /// The identifier of the tool call, if provided by the server.
             ///
-            /// Pass this back as `toolCallID` on the matching ``Chat/Message/tool(_:toolName:toolCallID:)``
+            /// Pass this back as `toolCallID` on the matching ``Chat/Message/tool(_:images:toolName:toolCallID:)``
             /// message so the model can associate the result with the call.
-            public let id: String?
+            public var id: String?
 
             /// The function to be called
-            public let function: Function
+            public var function: Function
 
             public init(id: String? = nil, function: Function) {
                 self.id = id
@@ -53,52 +72,38 @@ public enum Chat {
         }
 
         /// The role of the message sender.
-        public let role: Role
+        public var role: Role
 
         /// The content of the message.
-        public let content: String
+        public var content: String
 
         /// Optional array of image data associated with the message.
-        public let images: [Data]?
+        ///
+        /// Models that support audio also accept WAV data.
+        public var images: [Data]?
 
         /// Optional array of tool calls associated with the message
-        public let toolCalls: [ToolCall]?
+        public var toolCalls: [ToolCall]?
 
         /// The thinking process of the assistant when thinking is enabled
-        public let thinking: String?
+        public var thinking: String?
 
         /// The name of the tool that produced this message (for `tool` messages).
-        public let toolName: String?
+        public var toolName: String?
 
         /// The identifier of the tool call this message responds to (for `tool` messages).
-        public let toolCallID: String?
+        public var toolCallID: String?
 
         /// Creates a new chat message.
+        ///
+        /// Set the other properties after you create the message.
         ///
         /// - Parameters:
         ///   - role: The role of the message sender.
         ///   - content: The content of the message.
-        ///   - images: Optional array of image data associated with the message.
-        ///   - toolCalls: Optional array of tool calls associated with the message.
-        ///   - thinking: The thinking process of the assistant when thinking is enabled.
-        ///   - toolName: The name of the tool that produced this message.
-        ///   - toolCallID: The identifier of the tool call this message responds to.
-        private init(
-            role: Role,
-            content: String,
-            images: [Data]? = nil,
-            toolCalls: [ToolCall]? = nil,
-            thinking: String? = nil,
-            toolName: String? = nil,
-            toolCallID: String? = nil
-        ) {
+        public init(role: Role, content: String) {
             self.role = role
             self.content = content
-            self.images = images
-            self.toolCalls = toolCalls
-            self.thinking = thinking
-            self.toolName = toolName
-            self.toolCallID = toolCallID
         }
 
         /// Creates a system message.
@@ -111,11 +116,9 @@ public enum Chat {
             _ content: String,
             images: [Data]? = nil
         ) -> Message {
-            return Message(
-                role: .system,
-                content: content,
-                images: images
-            )
+            var message = Message(role: .system, content: content)
+            message.images = images
+            return message
         }
 
         /// Creates a user message.
@@ -128,11 +131,9 @@ public enum Chat {
             _ content: String,
             images: [Data]? = nil
         ) -> Message {
-            return Message(
-                role: .user,
-                content: content,
-                images: images
-            )
+            var message = Message(role: .user, content: content)
+            message.images = images
+            return message
         }
 
         /// Creates an assistant message.
@@ -149,33 +150,32 @@ public enum Chat {
             toolCalls: [ToolCall]? = nil,
             thinking: String? = nil
         ) -> Message {
-            return Message(
-                role: .assistant,
-                content: content,
-                images: images,
-                toolCalls: toolCalls,
-                thinking: thinking
-            )
+            var message = Message(role: .assistant, content: content)
+            message.images = images
+            message.toolCalls = toolCalls
+            message.thinking = thinking
+            return message
         }
 
         /// Creates a tool message.
         ///
         /// - Parameters:
         ///   - content: The content of the message.
+        ///   - images: Optional array of image data that the tool produced.
         ///   - toolName: The name of the tool that produced the result.
         ///   - toolCallID: The ``ToolCall/id`` of the tool call this result responds to.
         /// - Returns: A new `Message` instance with the tool role.
         public static func tool(
             _ content: String,
+            images: [Data]? = nil,
             toolName: String? = nil,
             toolCallID: String? = nil
         ) -> Message {
-            return Message(
-                role: .tool,
-                content: content,
-                toolName: toolName,
-                toolCallID: toolCallID
-            )
+            var message = Message(role: .tool, content: content)
+            message.images = images
+            message.toolName = toolName
+            message.toolCallID = toolCallID
+            return message
         }
     }
 }
@@ -203,11 +203,19 @@ extension Chat.Message.ToolCall {
     var value: Value {
         var object: Value.Object = [:]
         object["id"] = id.map { .string($0) }
-        object["function"] = [
-            "name": .string(function.name),
-            "arguments": .object(function.arguments),
-        ]
+        object["function"] = .object(function.value)
         return .object(object)
+    }
+}
+
+extension Chat.Message.ToolCall.Function {
+    /// The function call as part of a request.
+    fileprivate var value: Value.Object {
+        var object: Value.Object = [:]
+        object["index"] = index.map { .int($0) }
+        object["name"] = .string(name)
+        object["arguments"] = .object(arguments)
+        return object
     }
 }
 

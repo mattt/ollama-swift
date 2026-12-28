@@ -189,6 +189,7 @@ struct ClientTests {
 
         let call = try #require(response.message.toolCalls?.first)
         #expect(call.function.name == "rgb_to_hex")
+        #expect(call.function.index == 0)
         #expect(call.id != nil)
 
         let input = try HexColorInput(

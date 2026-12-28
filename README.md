@@ -49,6 +49,28 @@ The client appends the path of each endpoint to the host,
 so a server behind a proxy can have a base path, such as `https://example.com/ollama`.
 Do not include `/api`.
 
+### Handling errors
+
+If the server reports an error, the client throws a `Client.Error`
+that has the message and the HTTP status of the server:
+
+```swift
+do {
+    let response = try await client.generate(model: "llama3.2", prompt: "Hello!")
+    print(response.response)
+} catch let error as Client.Error where error.statusCode == 404 {
+    print("Pull the model first: \(error.message)")
+} catch let error as Client.Error where error.statusCode == 401 {
+    // The server can give the address where the user signs in
+    print("Sign in to Ollama: \(error.signInURL?.absoluteString ?? error.message)")
+} catch {
+    // For example, a `URLError` if the server is not running
+    print("Error: \(error)")
+}
+```
+
+Use the `code` of the error to find its kind, such as `.serverError` or `.decodingFailed`.
+
 ### Generating text
 
 Generate text using a specified model:
@@ -96,6 +118,10 @@ do {
     print("Error: \(error)")
 }
 ```
+
+If the server closes the connection before the last chunk,
+the stream throws a `Client.Error` with the code `.incompleteStream`.
+If the connection fails, the stream throws a `URLError`.
 
 ### Chatting with a model
 
@@ -670,6 +696,38 @@ so read that section also if your code compiles.
 Version 2.0 requires Swift 6.0 and, for Mac Catalyst, version 16.
 Your own package or app can continue to use the Swift 5 language mode.
 
+### `Client.Error` is a structure
+
+An error now has a code, a message, the HTTP response, and the underlying error.
+As a structure, it can get more codes and properties without a source break.
+
+```swift
+// Before
+do {
+    _ = try await client.version()
+} catch Client.Error.responseError(let response, let detail) {
+    print(response.statusCode, detail)
+} catch Client.Error.decodingError(_, let detail) {
+    print(detail)
+}
+
+// After
+do {
+    _ = try await client.version()
+} catch let error as Client.Error where error.code == .serverError {
+    print(error.statusCode!, error.message)
+} catch let error as Client.Error where error.code == .decodingFailed {
+    print(error.underlyingError!)
+}
+```
+
+| Version 1 | Version 2 |
+| --- | --- |
+| `.requestError` | `.invalidRequest` |
+| `.responseError` | `.serverError`, or `.invalidResponse` if the response is empty |
+| `.decodingError` | `.decodingFailed` |
+| `.unexpectedError` | `.invalidResponse` |
+
 ### The client does not use the main actor
 
 `Client` was isolated to the main actor, so each response was decoded there.
@@ -705,9 +763,22 @@ The compiler does not find these changes:
 - **Extensions of `Client` do not run on the main actor.**
   In the Swift 5 language mode, the compiler does not always report this.
   Add `@MainActor` to an extension that uses the state of your app.
+- **Streams throw when they are not complete.**
+  If the server closes the connection before the last chunk, a stream throws an error
+  with the code `.incompleteStream`. Before, the stream ended as if the response were complete.
+  For an object that it cannot decode, a stream throws a `Client.Error` instead of a `DecodingError`.
+- **A response with the status 200 can be an error.**
+  If a complete response contains an error from the server, the client throws it.
+  Before, the client ignored the error if it could decode the response.
+- **Cancelled requests throw a `CancellationError`.**
+  Before, a cancelled request threw a `URLError`.
+  A cancelled stream still ends without an error.
 - **The path of the host is kept.**
   For the host `https://example.com/ollama`, the client uses `https://example.com/ollama/api/chat`.
   Before, it removed `/ollama`. If your host ends with `/api`, remove that part.
+- **`Client.Error` is a `LocalizedError`.**
+  If you added this conformance, remove yours, because Swift ignores it.
+  For your own text, use a property with a different name, such as `title`.
 
 ## License
 

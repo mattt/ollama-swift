@@ -332,7 +332,11 @@ struct ClientTests {
             }
         }
 
-        await #expect(throws: Client.Error.self) { try await ollama.showModel(name) }
+        let error = await #expect(throws: Client.Error.self) {
+            try await ollama.showModel(name)
+        }
+        #expect(error?.statusCode == 404)
+        #expect(error?.message.contains("not found") == true)
     }
 
     @Test
@@ -348,9 +352,11 @@ struct ClientTests {
 
     @Test
     func testErrors() async throws {
-        await #expect(throws: Client.Error.self) {
+        let missing = await #expect(throws: Client.Error.self) {
             for try await _ in try ollama.chatStream(model: "missing", messages: [.user("Hi")]) {}
         }
+        #expect(missing?.code == .serverError)
+        #expect(missing?.statusCode == 404)
     }
 
     private static let redSquare =

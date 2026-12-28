@@ -3,7 +3,7 @@ import Testing
 
 @testable import Ollama
 
-@Suite
+@Suite(.timeLimit(.minutes(1)))
 struct StreamingResponseTests {
     @Test(arguments: ["lf", "crlf", "eof", "single", "chunked"])
     func preservesCompleteResponses(mode: String) async throws {
@@ -15,25 +15,36 @@ struct StreamingResponseTests {
         }
     }
 
-    @Test
-    func emptyResponseRemainsEmpty() async throws {
+    @Test(arguments: ["empty", "unfinished"])
+    func streamWithoutLastObjectIsReported(mode: String) async throws {
         for chat in [false, true] {
-            let result = try await responses(mode: "empty", chat: chat)
-            #expect(result.text.isEmpty)
+            let error = await #expect(throws: Client.Error.self) {
+                try await responses(mode: mode, chat: chat)
+            }
+            #expect(error?.code == .incompleteStream)
         }
     }
 
-    @Test(arguments: ["bad-tail", "bad-line"])
+    @Test("A connection that closes in the middle of a line", arguments: ["cut-tail", "cut-last"])
+    func cutLineIsAnIncompleteStream(mode: String) async {
+        for chat in [false, true] {
+            let error = await #expect(throws: Client.Error.self) {
+                try await responses(mode: mode, chat: chat)
+            }
+            #expect(error?.code == .incompleteStream)
+            #expect(error?.statusCode == 200)
+            #expect(error?.underlyingError is DecodingError)
+        }
+    }
+
+    @Test(arguments: ["bad-line", "other-tail"])
     func invalidJSONIsReported(mode: String) async {
         for chat in [false, true] {
-            do {
-                _ = try await responses(mode: mode, chat: chat)
-                Issue.record("Expected invalid JSON to fail for \(mode), chat=\(chat)")
-            } catch is DecodingError {
-                // The ordinary JSON decoding failure must reach the caller.
-            } catch {
-                Issue.record("Unexpected error: \(error)")
+            let error = await #expect(throws: Client.Error.self) {
+                try await responses(mode: mode, chat: chat)
             }
+            #expect(error?.code == .decodingFailed)
+            #expect(error?.underlyingError is DecodingError)
         }
     }
 
@@ -54,30 +65,51 @@ struct StreamingResponseTests {
     @Test
     func HTTPErrorRemainsAResponseError() async {
         for chat in [false, true] {
-            do {
-                _ = try await responses(mode: "http-error", chat: chat)
-                Issue.record("Expected the HTTP response error")
-            } catch Client.Error.responseError(let response, let detail) {
-                #expect(response.statusCode == 400)
-                #expect(detail == "fixture failure")
-            } catch {
-                Issue.record("Unexpected error: \(error)")
+            let error = await #expect(throws: Client.Error.self) {
+                try await responses(mode: "http-error", chat: chat)
             }
+            #expect(error?.code == .serverError)
+            #expect(error?.statusCode == 400)
+            #expect(error?.message == "fixture failure")
         }
     }
 
-    @Test(arguments: ["stream-error", "stream-error-eof"])
+    @Test("The body of an error can continue without an end", .timeLimit(.minutes(1)))
+    func readsStartOfLongError() async throws {
+        let server = StubServer(
+            StubServer.Response(
+                status: 502, chunks: [Data(repeating: UInt8(ascii: "x"), count: 3 << 20)],
+                staysOpen: true))
+        let error = await #expect(throws: Client.Error.self) {
+            for try await _ in server.client().generateStream(model: "m", prompt: "") {}
+        }
+        #expect(error?.statusCode == 502)
+        #expect(error?.message.count == 1 << 20)
+    }
+
+    @Test("Text that contains an error object is not an error")
+    func acceptsErrorInText() async throws {
+        let server = StubServer(
+            .lines([
+                #"{"model":"m","created_at":"2026-11-01T00:00:00Z","response":"{\"error\":\"x\"}","done":false,"error":""}"#,
+                #"{"model":"m","created_at":"2026-11-01T00:00:00Z","response":"\"error\"","done":true}"#,
+            ]))
+        var text = ""
+        for try await chunk in server.client().generateStream(model: "m", prompt: "") {
+            text += chunk.response
+        }
+        #expect(text == #"{"error":"x"}"error""#)
+    }
+
+    @Test(arguments: ["stream-error", "stream-error-eof", "mixed-error", "mixed-error-last"])
     func reportsProviderErrorAfterPartialResponse(mode: String) async {
         for chat in [false, true] {
-            do {
-                _ = try await responses(mode: mode, chat: chat)
-                Issue.record("Expected the streamed provider error")
-            } catch Client.Error.responseError(let response, let detail) {
-                #expect(response.statusCode == 200)
-                #expect(detail == "fixture failure")
-            } catch {
-                Issue.record("Unexpected error: \(error)")
+            let error = await #expect(throws: Client.Error.self) {
+                try await responses(mode: mode, chat: chat)
             }
+            #expect(error?.code == .serverError)
+            #expect(error?.statusCode == 200)
+            #expect(error?.message == "fixture failure")
         }
     }
 
@@ -138,10 +170,16 @@ private final class StreamingFixtureProtocol: URLProtocol, @unchecked Sendable {
         case "crlf": body = first + "\r\n" + last + "\r\n"
         case "single": body = last
         case "empty": body = ""
+        case "unfinished": body = first + "\n"
         case "http-error": body = #"{"error":"fixture failure"}"#
         case "stream-error", "stream-error-eof":
             body = first + "\n" + #"{"error":"fixture failure"}"# + (mode == "stream-error" ? "\n" : "")
-        case "bad-tail": body = first + "\n{broken}"
+        case "mixed-error", "mixed-error-last":
+            let object = mode == "mixed-error" ? first : last
+            body = first + "\n" + object.dropLast() + #","error":"fixture failure"}"# + "\n"
+        case "cut-tail": body = first + "\n" + last.prefix(30)
+        case "cut-last": body = first + "\n" + last + "\n" + first.prefix(30)
+        case "other-tail": body = first + "\n" + #"{"unexpected":true}"#
         case "bad-line": body = "{broken}\n"
         default: body = first + "\n" + last
         }

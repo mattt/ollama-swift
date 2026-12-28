@@ -31,11 +31,11 @@ public final class Client: Sendable {
     public let userAgent: String?
 
     /// The underlying client session.
+    ///
+    /// Requests skip the URL cache of the session.
     let session: URLSession
 
     /// Creates a client with the specified session, host, and user agent.
-    ///
-    /// Requests skip the URL cache of the session.
     ///
     /// - Parameters:
     ///   - session: The underlying client session.
@@ -64,159 +64,160 @@ public final class Client: Sendable {
         return URLSession(configuration: configuration)
     }
 
-    /// Represents errors that can occur during API operations.
-    public enum Error: Swift.Error, CustomStringConvertible {
-        /// An error encountered while constructing the request.
-        case requestError(String)
-
-        /// An error returned by the Ollama HTTP API.
-        case responseError(response: HTTPURLResponse, detail: String)
-
-        /// An error encountered while decoding the response.
-        case decodingError(response: HTTPURLResponse, detail: String)
-
-        /// An unexpected error.
-        case unexpectedError(String)
-
-        // MARK: CustomStringConvertible
-
-        public var description: String {
-            switch self {
-            case .requestError(let detail):
-                return "Request error: \(detail)"
-            case .responseError(let response, let detail):
-                return "Response error (Status \(response.statusCode)): \(detail)"
-            case .decodingError(let response, let detail):
-                return "Decoding error (Status \(response.statusCode)): \(detail)"
-            case .unexpectedError(let detail):
-                return "Unexpected error: \(detail)"
-            }
-        }
-    }
-
-    private struct ErrorResponse: Decodable {
-        let error: String
-    }
-
     enum Method: String, Hashable {
         case get = "GET"
         case post = "POST"
         case delete = "DELETE"
     }
 
+    /// Sends a request and returns the body of the response.
+    ///
+    /// - Throws: A ``Error/Code/serverError`` if the status is not in the range 200–299.
+    @discardableResult
+    func send(
+        _ method: Method,
+        _ path: String,
+        params: [String: Value]? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
+        try await send(createRequest(method, path, params: params))
+    }
+
+    /// Sends a request and returns the body of the response.
+    ///
+    /// - Throws: A ``Error/Code/serverError`` if the status is not in the range 200–299,
+    ///   or if the body is an error object,
+    ///   or a `CancellationError` if the task is cancelled.
+    @discardableResult
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        // A session can start a request before it finds that the task is cancelled.
+        try Task.checkCancellation()
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
+            throw CancellationError()
+        }
+        let httpResponse = try validateResponse(response)
+
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw Error(body: data, response: httpResponse)
+        }
+        // The server can find an error after it sent the status 200.
+        if let error = Error(errorObject: data, response: httpResponse) {
+            throw error
+        }
+        return (data, httpResponse)
+    }
+
+    /// Sends a request and decodes the body of the response.
     func fetch<T: Decodable>(
         _ method: Method,
         _ path: String,
         params: [String: Value]? = nil
     ) async throws -> T {
-        let request = try createRequest(method, path, params: params)
-        let (data, response) = try await session.data(for: request)
-        let httpResponse = try validateResponse(response)
-
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
-
-        switch httpResponse.statusCode {
-        case 200..<300:
-            if T.self == Bool.self {
-                // If T is Bool, we return true for successful response
+        if T.self == Bool.self {
+            // If T is Bool, the result is whether the server accepts the request.
+            do {
+                try await send(method, path, params: params)
                 return true as! T
-            } else if data.isEmpty {
-                throw Error.responseError(response: httpResponse, detail: "Empty response body")
-            } else {
-                do {
-                    return try decoder.decode(T.self, from: data)
-                } catch {
-                    throw Error.decodingError(
-                        response: httpResponse,
-                        detail: "Error decoding response: \(error.localizedDescription)"
-                    )
-                }
-            }
-        default:
-            if T.self == Bool.self {
+            } catch let error as Error where error.code == .serverError {
                 return false as! T
             }
+        }
 
-            if let errorDetail = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
-                throw Error.responseError(response: httpResponse, detail: errorDetail.error)
-            }
+        let (data, response) = try await send(method, path, params: params)
+        guard !data.isEmpty else {
+            var error = Error(.invalidResponse, message: "The response has no body.")
+            error.response = response
+            throw error
+        }
+        return try decode(T.self, from: data, response: response)
+    }
 
-            if let string = String(data: data, encoding: .utf8) {
-                throw Error.responseError(response: httpResponse, detail: string)
-            }
-
-            throw Error.responseError(response: httpResponse, detail: "Invalid response")
+    /// Decodes a complete response, or one object from a stream.
+    private func decode<T: Decodable>(
+        _ type: T.Type, from data: Data, response: HTTPURLResponse
+    ) throws -> T {
+        do {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
+            return try decoder.decode(type, from: data)
+        } catch {
+            throw Error(decodingError: error, response: response)
         }
     }
 
+    /// Sends a request and decodes each line of the response as one object.
+    ///
+    /// - Parameter isLast: Whether an object is the last one of a complete stream.
+    ///   If the stream ends after a different object, the stream throws an error.
     func fetchStream<T: Decodable & Sendable>(
         _ method: Method,
         _ path: String,
-        params: [String: Value]? = nil
+        params: [String: Value]? = nil,
+        isLast: @escaping @Sendable (T) -> Bool
     ) -> AsyncThrowingStream<T, Swift.Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                let decoder = JSONDecoder()
-                decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
-
                 do {
                     let request = try createRequest(method, path, params: params)
                     let (bytes, response) = try await session.bytes(for: request)
                     let httpResponse = try validateResponse(response)
 
                     guard (200..<300).contains(httpResponse.statusCode) else {
-                        var errorData = Data()
-                        for try await byte in bytes {
-                            errorData.append(byte)
+                        var body = Data()
+                        for try await byte in bytes.prefix(Self.maximumErrorLength) {
+                            body.append(byte)
                         }
-
-                        if let errorDetail = try? decoder.decode(
-                            ErrorResponse.self, from: errorData)
-                        {
-                            throw Error.responseError(
-                                response: httpResponse, detail: errorDetail.error)
-                        }
-
-                        if let string = String(data: errorData, encoding: .utf8) {
-                            throw Error.responseError(response: httpResponse, detail: string)
-                        }
-
-                        throw Error.responseError(
-                            response: httpResponse, detail: "Invalid response")
+                        throw Error(body: body, response: httpResponse)
                     }
 
-                    func decode(_ chunk: Data) throws -> T {
-                        do {
-                            return try decoder.decode(T.self, from: chunk)
-                        } catch {
-                            if let failure = try? decoder.decode(ErrorResponse.self, from: chunk) {
-                                throw Error.responseError(response: httpResponse, detail: failure.error)
-                            }
+                    var isComplete = false
+                    func yield(_ line: Data) throws {
+                        // An error can come with the fields of a normal object.
+                        if let error = Error(errorObject: line, response: httpResponse) {
                             throw error
                         }
+                        let object = try decode(T.self, from: line, response: httpResponse)
+                        isComplete = isLast(object)
+                        continuation.yield(object)
                     }
 
-                    var buffer = Data()
-
+                    // Each line is one JSON object.
+                    var line = Data()
                     for try await byte in bytes {
-                        buffer.append(byte)
+                        line.append(byte)
 
-                        // Look for newline to separate JSON objects
-                        while let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-                            let chunk = buffer[..<newlineIndex]
-                            buffer = buffer[buffer.index(after: newlineIndex)...]
-
-                            if !chunk.isEmpty {
-                                let decoded = try decode(chunk)
-                                continuation.yield(decoded)
+                        while let newlineIndex = line.firstIndex(of: UInt8(ascii: "\n")) {
+                            let object = line[..<newlineIndex]
+                            line = line[line.index(after: newlineIndex)...]
+                            if !object.isEmpty {
+                                try yield(object)
                             }
                         }
                     }
+                    var cause: Swift.Error?
+                    if !line.isEmpty {
+                        do {
+                            try yield(line)
+                        } catch let error as Error
+                            where error.code == .decodingFailed && !Self.isJSON(line)
+                        {
+                            // The connection closed in the middle of the line.
+                            isComplete = false
+                            cause = error.underlyingError
+                        }
+                    }
 
-                    if !buffer.isEmpty {
-                        let decoded = try decode(buffer)
-                        continuation.yield(decoded)
+                    guard isComplete else {
+                        var error = Error(
+                            .incompleteStream,
+                            message: "The stream ended before the server finished the response.")
+                        error.response = httpResponse
+                        error.underlyingError = cause
+                        throw error
                     }
 
                     continuation.finish()
@@ -231,7 +232,14 @@ public final class Client: Sendable {
         }
     }
 
-    private func createRequest(
+    /// The maximum number of bytes that a stream reads from a response with an error status.
+    private static let maximumErrorLength = 1 << 20
+
+    private static func isJSON(_ data: Data) -> Bool {
+        (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) != nil
+    }
+
+    func createRequest(
         _ method: Method,
         _ path: String,
         params: [String: Value]? = nil
@@ -251,14 +259,21 @@ public final class Client: Sendable {
             }
         case .post, .delete:
             if let params {
-                let encoder = JSONEncoder()
-                httpBody = try encoder.encode(params)
+                do {
+                    httpBody = try JSONEncoder().encode(params)
+                } catch {
+                    var requestError = Error(
+                        .invalidRequest, message: "The client cannot encode the request: \(error)")
+                    requestError.underlyingError = error
+                    throw requestError
+                }
             }
         }
 
         guard let url = urlComponents?.url else {
-            throw Error.requestError(
-                #"Unable to construct URL with host "\#(host)" and path "\#(path)""#)
+            throw Error(
+                .invalidRequest,
+                message: #"Unable to construct URL with host "\#(host)" and path "\#(path)""#)
         }
         var request: URLRequest = URLRequest(url: url)
         request.httpMethod = method.rawValue
@@ -269,14 +284,11 @@ public final class Client: Sendable {
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
-        request.addValue("application/json", forHTTPHeaderField: "Accept")
-        if let userAgent {
-            request.addValue(userAgent, forHTTPHeaderField: "User-Agent")
-        }
-
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         if let httpBody {
             request.httpBody = httpBody
-            request.addValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
         return request
@@ -284,7 +296,7 @@ public final class Client: Sendable {
 
     private func validateResponse(_ response: URLResponse) throws -> HTTPURLResponse {
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw Error.unexpectedError("Response is not HTTPURLResponse")
+            throw Error(.invalidResponse, message: "The response is not an HTTP response.")
         }
         return httpResponse
     }
@@ -460,7 +472,7 @@ extension Client {
             keepAlive: keepAlive,
             stream: true
         )
-        return fetchStream(.post, "/api/generate", params: params)
+        return fetchStream(.post, "/api/generate", params: params) { $0.done }
     }
 
     private func createGenerateParams(
@@ -667,7 +679,7 @@ extension Client {
             keepAlive: keepAlive,
             stream: true
         )
-        return fetchStream(.post, "/api/chat", params: params)
+        return fetchStream(.post, "/api/chat", params: params) { $0.done }
     }
 
     private func createChatParams(
@@ -700,7 +712,7 @@ extension Client {
         }
 
         if let tools {
-            params["tools"] = .array(try tools.map { try Value($0.schema) })
+            params["tools"] = .array(try tools.map(Self.schema))
         }
 
         if let think = think {
@@ -712,6 +724,17 @@ extension Client {
         }
 
         return params
+    }
+
+    private static func schema(of tool: any ToolProtocol) throws -> Value {
+        do {
+            return try Value(tool.schema)
+        } catch {
+            var requestError = Error(
+                .invalidRequest, message: "The client cannot encode the schema of a tool: \(error)")
+            requestError.underlyingError = error
+            throw requestError
+        }
     }
 }
 

@@ -397,6 +397,7 @@ let lastResponse = try await client.generate(
 - **`.seconds(Int)`** - Keep loaded for the specified number of seconds
 - **`.minutes(Int)`** - Keep loaded for the specified number of minutes
 - **`.hours(Int)`** - Keep loaded for the specified number of hours
+- **`.duration(Duration)`** - Keep loaded for the specified duration
 - **`.forever`** - Keep loaded indefinitely
 
 > [!NOTE]
@@ -1001,6 +1002,22 @@ case .user: print("You")
 case .assistant: print("Model")
 default: break
 }
+```
+
+### `KeepAlive` uses `Duration`
+
+The type `KeepAlive.Duration` is gone, and the case `.duration` has a `Duration` value.
+`.seconds`, `.minutes`, and `.hours` compile without a change,
+but `.seconds(60)` and `.minutes(1)` are now equal.
+They are thus the same element of a `Set` and the same key of a `Dictionary`,
+and a dictionary literal that contains both stops the program.
+
+```swift
+// Before
+let keepAlive = KeepAlive.duration(.minutes(10))
+
+// After
+let keepAlive = KeepAlive.duration(.seconds(600))
 ```
 
 ### The client does not use the main actor

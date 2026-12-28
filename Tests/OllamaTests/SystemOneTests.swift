@@ -112,8 +112,10 @@ struct SystemOneTests {
         let decoded = try JSONDecoder().decode(
             SystemOne.Question.self, from: JSONEncoder().encode(question))
 
-        #expect(decoded == .choice(instructions: "i", criteria: ["a": "A", "z": "Z"]))
+        #expect(question.choiceCriteria?.keys == ["z", "a"])
+        #expect(decoded.choiceCriteria?.keys == ["a", "z"])
         #expect(decoded != question)
+        #expect(decoded.choiceCriteria?.dictionary == question.choiceCriteria?.dictionary)
     }
 
     @Test
@@ -205,6 +207,32 @@ struct SystemOneTests {
         )
     }
 
+    @Test
+    func answerProperties() {
+        let choice = SystemOne.Answer.choice(
+            choice: "bug", probabilities: ["bug": 0.75, "billing": 0.25], confidence: 0.5)
+        #expect(choice.type == "choice")
+        #expect(choice.choice?.option == "bug")
+        #expect(choice.choice?.probabilities == ["bug": 0.75, "billing": 0.25])
+        #expect(choice.choice?.confidence == 0.5)
+        #expect(choice.noul == nil)
+        #expect(choice.score == nil)
+
+        let noul = SystemOne.Answer.noul(probability: 0.75)
+        #expect(noul.type == "noul")
+        #expect(noul.noul?.probability == 0.75)
+        #expect(noul.choice == nil)
+
+        let score = SystemOne.Answer.score(
+            score: 1.5, legend: ["0": "Low"], probabilities: ["0": 1], confidence: 0.25)
+        #expect(score.type == "score")
+        #expect(score.score?.value == 1.5)
+        #expect(score.score?.legend == ["0": "Low"])
+        #expect(score.score?.probabilities == ["0": 1])
+        #expect(score.score?.confidence == 0.25)
+        #expect(score.noul == nil)
+    }
+
     /// Ollama keeps the answers in the order of the request (api/types.go:777),
     /// and the probabilities in the order of the criteria (decision/types.go:34).
     @Test
@@ -226,23 +254,57 @@ struct SystemOneTests {
             model: "nimble", state: "State", questions: ["q": .noul(instructions: "Is it?")])
 
         #expect(response.answers.keys == keys)
-        guard case .choice(_, let probabilities, _) = response.answers["q"],
-            case .score(_, let legend, let levels, _) = response.answers["w"]
-        else {
-            Issue.record("An answer has a different type.")
-            return
-        }
-        #expect(probabilities.keys == keys)
-        #expect(levels.keys == (1...10).map(String.init))
-        #expect(legend.keys == (1...10).map(String.init))
+        #expect(response.answers["q"]?.choice?.probabilities.keys == keys)
+        #expect(response.answers["w"]?.score?.probabilities.keys == (1...10).map(String.init))
+        #expect(response.answers["w"]?.score?.legend.keys == (1...10).map(String.init))
     }
 
     @Test
-    func unknownAnswerTypeFailsDecoding() {
-        let json = #"{"type":"unknown"}"#
+    func questionProperties() {
+        let choice = SystemOne.Question.choice(
+            instructions: "Which label?", criteria: ["bug": "Software errors", "account": nil])
+        #expect(choice.type == "choice")
+        #expect(choice.choiceCriteria?.keys == ["bug", "account"])
+        #expect(choice.noulCriteria == nil)
+        #expect(choice.scoreCriteria == nil)
 
-        #expect(throws: DecodingError.self) {
-            _ = try JSONDecoder().decode(SystemOne.Answer.self, from: Data(json.utf8))
-        }
+        let noul = SystemOne.Question.noul(instructions: "Is it?", criteria: .init(whenTrue: "Yes"))
+        #expect(noul.type == "noul")
+        #expect(noul.noulCriteria == .init(whenTrue: "Yes"))
+        #expect(noul.choiceCriteria == nil)
+        #expect(SystemOne.Question.noul(instructions: "Is it?").noulCriteria == nil)
+
+        let score = SystemOne.Question.score(instructions: "How much?", criteria: ["Low", "High"])
+        #expect(score.type == "score")
+        #expect(score.scoreCriteria == ["Low", "High"])
+        #expect(score.choiceCriteria == nil)
+    }
+
+    @Test("An answer with a new type does not prevent the use of the other answers")
+    func unknownAnswerType() throws {
+        let json = #"""
+            {
+              "model": "nimble",
+              "answers": {
+                "new": {"type": "rank", "rank": ["b", "a"]},
+                "refund": {"type": "noul", "noul": 0.9989}
+              },
+              "usage": {"input_tokens": 200, "output_tokens": 2}
+            }
+            """#
+
+        let response = try JSONDecoder().decode(
+            Client.SystemOneResponse.self, from: Data(json.utf8))
+        let answer = try #require(response.answers["new"])
+
+        #expect(answer.type == "rank")
+        #expect(answer.choice == nil)
+        #expect(answer.noul == nil)
+        #expect(answer.score == nil)
+        #expect(response.answers["refund"]?.noul?.probability == 0.9989)
+
+        let decoded = try JSONDecoder().decode(
+            Client.SystemOneResponse.self, from: JSONEncoder().encode(response))
+        #expect(decoded == response)
     }
 }

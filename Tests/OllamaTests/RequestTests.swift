@@ -186,9 +186,11 @@ struct RequestTests {
     @Test
     func systemOne() async throws {
         // api/types.go:746-766
-        _ = try await server.client().systemOne(
-            model: "m", state: "s", questions: ["q": .noul(instructions: "i")],
-            images: [Self.image], keepAlive: .none)
+        var request = Client.SystemOneRequest(
+            model: "m", state: "s", questions: ["q": .noul(instructions: "i")])
+        request.images = [Self.image]
+        request.keepAlive = .none
+        _ = try await server.client().systemOne(request)
 
         #expect(
             try server.request().text

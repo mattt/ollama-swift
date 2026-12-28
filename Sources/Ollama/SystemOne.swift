@@ -27,18 +27,21 @@ public enum SystemOne {
 
     /// A question about the shared state.
     ///
-    /// Each question is answered independently.
-    /// Answers are not passed to later questions.
-    public enum Question: Hashable, Sendable {
+    /// Create a question with ``choice(instructions:criteria:)``,
+    /// ``noul(instructions:criteria:)``, or ``score(instructions:criteria:)``.
+    ///
+    /// Answers are not passed to later questions,
+    /// but some models read all questions together.
+    public struct Question: Hashable, Sendable {
         /// Descriptions for the two outcomes of a yes/no question.
         ///
         /// An omitted description uses a model-specific default.
         public struct NoulCriteria: Hashable, Codable, Sendable {
             /// The description of the `true` outcome, if any.
-            public let whenTrue: String?
+            public var whenTrue: String?
 
             /// The description of the `false` outcome, if any.
-            public let whenFalse: String?
+            public var whenFalse: String?
 
             private enum CodingKeys: String, CodingKey {
                 case whenTrue = "true"
@@ -56,61 +59,208 @@ public enum SystemOne {
             }
         }
 
-        /// A question that chooses one option from the criteria.
+        fileprivate enum Criteria: Hashable {
+            case choice(OrderedObject<String?>)
+            case noul(NoulCriteria?)
+            case score([String])
+        }
+
+        /// The instructions for the question.
+        public var instructions: Content
+
+        fileprivate var criteria: Criteria
+
+        /// The type of the question: `choice`, `noul`, or `score`.
+        public var type: String {
+            switch criteria {
+            case .choice: return "choice"
+            case .noul: return "noul"
+            case .score: return "score"
+            }
+        }
+
+        /// The description of each option of a choice question, by its key,
+        /// or `nil` if the question has a different type.
+        public var choiceCriteria: OrderedObject<String?>? {
+            guard case .choice(let criteria) = criteria else { return nil }
+            return criteria
+        }
+
+        /// The descriptions of the outcomes of a yes/no question,
+        /// or `nil` if the question has no descriptions or a different type.
+        public var noulCriteria: NoulCriteria? {
+            guard case .noul(let criteria) = criteria else { return nil }
+            return criteria
+        }
+
+        /// The description of each level of a scoring question, from the lowest to the highest,
+        /// or `nil` if the question has a different type.
+        public var scoreCriteria: [String]? {
+            guard case .score(let criteria) = criteria else { return nil }
+            return criteria
+        }
+
+        /// Creates a question that chooses one option from the criteria.
         ///
-        /// The criteria map each option's key to its description,
-        /// or to `nil` for a bare label.
         /// Most models read the options in the order of the criteria,
         /// so a different order can cause a different answer.
-        case choice(instructions: Content, criteria: OrderedObject<String?>)
-
-        /// A yes/no question.
         ///
-        /// The optional criteria describe the `true` and `false` outcomes.
-        case noul(instructions: Content, criteria: NoulCriteria?)
+        /// - Parameters:
+        ///   - instructions: The instructions for the question.
+        ///   - criteria: The description of each option by its key,
+        ///     or `nil` for an option without a description.
+        /// - Returns: A choice question.
+        public static func choice(
+            instructions: Content, criteria: OrderedObject<String?>
+        ) -> Question {
+            Question(instructions: instructions, criteria: .choice(criteria))
+        }
 
-        /// A question that scores the state against ordered criteria.
+        /// Creates a yes/no question.
         ///
-        /// The criteria run from the lowest score (index 0) to the highest,
-        /// and define a scale from 0 to the number of criteria minus 1.
-        case score(instructions: Content, criteria: [String])
+        /// - Parameters:
+        ///   - instructions: The instructions for the question.
+        ///   - criteria: The descriptions of the `true` and `false` outcomes, if any.
+        /// - Returns: A yes/no question.
+        public static func noul(
+            instructions: Content, criteria: NoulCriteria? = nil
+        ) -> Question {
+            Question(instructions: instructions, criteria: .noul(criteria))
+        }
 
-        /// Creates a yes/no question without criteria.
+        /// Creates a question that scores the state against ordered criteria.
         ///
-        /// - Parameter instructions: The instructions for the question.
-        /// - Returns: A `noul` question with no criteria.
-        public static func noul(instructions: Content) -> Question {
-            return .noul(instructions: instructions, criteria: nil)
+        /// - Parameters:
+        ///   - instructions: The instructions for the question.
+        ///   - criteria: The description of each level, from the lowest score (index 0) to the highest.
+        ///     The criteria define a scale from 0 to the number of criteria minus 1.
+        /// - Returns: A scoring question.
+        public static func score(instructions: Content, criteria: [String]) -> Question {
+            Question(instructions: instructions, criteria: .score(criteria))
         }
     }
 
     /// The answer to a question.
-    public enum Answer: Hashable, Sendable {
+    ///
+    /// Use the property for the type of the question:
+    ///
+    /// ```swift
+    /// if let label = response.answers["label"]?.choice {
+    ///     print("Label: \(label.option) (confidence: \(label.confidence))")
+    /// }
+    /// ```
+    public struct Answer: Hashable, Sendable {
         /// The answer to a choice question.
-        ///
-        /// `choice` is the option key with the highest probability.
-        /// Ties follow the model's option order.
-        /// `confidence` measures how strongly the model favors one answer over the others,
-        /// from 0 to 1.
-        /// It is not calibrated correctness.
-        case choice(choice: String, probabilities: OrderedObject<Double>, confidence: Double)
+        public struct Choice: Hashable, Sendable {
+            /// The key of the option with the highest probability.
+            ///
+            /// If options have the same probability, this is the first of them in the request.
+            public var option: String
+
+            /// The probability of each option, by its key, in the order of the request.
+            public var probabilities: OrderedObject<Double>
+
+            /// How strongly the model favors one answer over the others, from 0 to 1.
+            ///
+            /// This is not the probability that the answer is correct.
+            public var confidence: Double
+        }
 
         /// The answer to a yes/no question.
-        ///
-        /// `probability` is the probability of `true` among the `false` and `true` candidates,
-        /// from 0 to 1.
-        case noul(probability: Double)
+        public struct Noul: Hashable, Sendable {
+            /// The probability of `true` among the `false` and `true` candidates, from 0 to 1.
+            public var probability: Double
+        }
 
         /// The answer to a scoring question.
+        public struct Score: Hashable, Sendable {
+            /// The average of the indices of the criteria, weighted by their probability.
+            ///
+            /// The value is not rounded to a level or normalized to 0–1.
+            public var value: Double
+
+            /// The description of each criterion, by its zero-based index as a string.
+            public var legend: OrderedObject<String>
+
+            /// The probability of each criterion, by its zero-based index as a string.
+            public var probabilities: OrderedObject<Double>
+
+            /// How strongly the model favors one answer over the others, from 0 to 1.
+            ///
+            /// This is not the probability that the answer is correct.
+            public var confidence: Double
+        }
+
+        fileprivate enum Content: Hashable {
+            case choice(Choice)
+            case noul(Noul)
+            case score(Score)
+            case other(Value.Object)
+        }
+
+        /// The type of the answer: `choice`, `noul`, `score`,
+        /// or a type that this version of the package does not know.
+        public let type: String
+
+        fileprivate let content: Content
+
+        /// The answer to a choice question, or `nil` if the answer has a different type.
+        public var choice: Choice? {
+            guard case .choice(let answer) = content else { return nil }
+            return answer
+        }
+
+        /// The answer to a yes/no question, or `nil` if the answer has a different type.
+        public var noul: Noul? {
+            guard case .noul(let answer) = content else { return nil }
+            return answer
+        }
+
+        /// The answer to a scoring question, or `nil` if the answer has a different type.
+        public var score: Score? {
+            guard case .score(let answer) = content else { return nil }
+            return answer
+        }
+
+        /// Creates an answer to a choice question.
         ///
-        /// `score` is the probability-weighted average of the zero-based criterion indices.
-        /// It is not rounded to a level or normalized to 0–1.
-        /// `legend` maps each zero-based index, as a string, to its criterion description.
-        /// `probabilities` are likewise keyed by zero-based criterion indices as strings.
-        case score(
+        /// - Parameters:
+        ///   - choice: The key of the option with the highest probability.
+        ///   - probabilities: The probability of each option, by its key.
+        ///   - confidence: How strongly the model favors one answer over the others.
+        /// - Returns: An answer of the type `choice`.
+        public static func choice(
+            choice: String, probabilities: OrderedObject<Double>, confidence: Double
+        ) -> Answer {
+            let answer = Choice(
+                option: choice, probabilities: probabilities, confidence: confidence)
+            return Answer(type: "choice", content: .choice(answer))
+        }
+
+        /// Creates an answer to a yes/no question.
+        ///
+        /// - Parameter probability: The probability of `true`.
+        /// - Returns: An answer of the type `noul`.
+        public static func noul(probability: Double) -> Answer {
+            Answer(type: "noul", content: .noul(Noul(probability: probability)))
+        }
+
+        /// Creates an answer to a scoring question.
+        ///
+        /// - Parameters:
+        ///   - score: The average of the indices of the criteria, weighted by their probability.
+        ///   - legend: The description of each criterion, by its zero-based index as a string.
+        ///   - probabilities: The probability of each criterion, by its zero-based index as a string.
+        ///   - confidence: How strongly the model favors one answer over the others.
+        /// - Returns: An answer of the type `score`.
+        public static func score(
             score: Double, legend: OrderedObject<String>, probabilities: OrderedObject<Double>,
             confidence: Double
-        )
+        ) -> Answer {
+            let answer = Score(
+                value: score, legend: legend, probabilities: probabilities, confidence: confidence)
+            return Answer(type: "score", content: .score(answer))
+        }
     }
 }
 
@@ -133,34 +283,25 @@ extension SystemOne.Content {
 extension SystemOne.Question {
     /// The question as part of a request.
     var value: Value {
-        switch self {
-        case .choice(let instructions, let criteria):
-            return [
-                "type": "choice",
-                "instructions": instructions.value,
-                "criteria": .object(
-                    Value.Object(
-                        criteria.map { ($0.key, $0.value.map { .string($0) } ?? .null) })),
-            ]
-        case .noul(let instructions, let criteria):
-            var object: Value.Object = [
-                "type": "noul",
-                "instructions": instructions.value,
-            ]
-            if let criteria {
-                var outcomes: Value.Object = [:]
-                outcomes["true"] = criteria.whenTrue.map { .string($0) }
-                outcomes["false"] = criteria.whenFalse.map { .string($0) }
-                object["criteria"] = .object(outcomes)
+        var object: Value.Object = ["type": .string(type), "instructions": instructions.value]
+        switch criteria {
+        case .choice(let options):
+            var criteria: Value.Object = [:]
+            for (key, description) in options {
+                criteria[key] = description.map { .string($0) } ?? .null
             }
-            return .object(object)
-        case .score(let instructions, let criteria):
-            return [
-                "type": "score",
-                "instructions": instructions.value,
-                "criteria": .array(criteria.map { .string($0) }),
-            ]
+            object["criteria"] = .object(criteria)
+        case .noul(let outcomes?):
+            var criteria: Value.Object = [:]
+            criteria["true"] = outcomes.whenTrue.map { .string($0) }
+            criteria["false"] = outcomes.whenFalse.map { .string($0) }
+            object["criteria"] = .object(criteria)
+        case .noul(nil):
+            break
+        case .score(let levels):
+            object["criteria"] = .array(levels.map { .string($0) })
         }
+        return .object(object)
     }
 }
 
@@ -198,12 +339,6 @@ extension SystemOne.Content: Codable {
 }
 
 extension SystemOne.Question: Codable {
-    private enum QuestionType: String, Codable {
-        case choice
-        case noul
-        case score
-    }
-
     private enum CodingKeys: String, CodingKey {
         case type
         case instructions
@@ -214,46 +349,31 @@ extension SystemOne.Question: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let instructions = try container.decode(SystemOne.Content.self, forKey: .instructions)
 
-        switch try container.decode(QuestionType.self, forKey: .type) {
-        case .choice:
-            let criteria = try container.decode(OrderedObject<String?>.self, forKey: .criteria)
-            self = .choice(instructions: instructions, criteria: criteria)
-        case .noul:
-            let criteria = try container.decodeIfPresent(NoulCriteria.self, forKey: .criteria)
-            self = .noul(instructions: instructions, criteria: criteria)
-        case .score:
-            let criteria = try container.decode([String].self, forKey: .criteria)
-            self = .score(instructions: instructions, criteria: criteria)
+        switch try container.decode(String.self, forKey: .type) {
+        case "choice":
+            self = .choice(
+                instructions: instructions,
+                criteria: try container.decode(OrderedObject<String?>.self, forKey: .criteria))
+        case "noul":
+            self = .noul(
+                instructions: instructions,
+                criteria: try container.decodeIfPresent(NoulCriteria.self, forKey: .criteria))
+        case "score":
+            self = .score(
+                instructions: instructions,
+                criteria: try container.decode([String].self, forKey: .criteria))
+        case let type:
+            throw DecodingError.dataCorruptedError(
+                forKey: .type, in: container, debugDescription: "Unknown question type: \(type)")
         }
     }
 
     public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-
-        switch self {
-        case .choice(let instructions, let criteria):
-            try container.encode(QuestionType.choice, forKey: .type)
-            try container.encode(instructions, forKey: .instructions)
-            try container.encode(criteria, forKey: .criteria)
-        case .noul(let instructions, let criteria):
-            try container.encode(QuestionType.noul, forKey: .type)
-            try container.encode(instructions, forKey: .instructions)
-            try container.encodeIfPresent(criteria, forKey: .criteria)
-        case .score(let instructions, let criteria):
-            try container.encode(QuestionType.score, forKey: .type)
-            try container.encode(instructions, forKey: .instructions)
-            try container.encode(criteria, forKey: .criteria)
-        }
+        try value.encode(to: encoder)
     }
 }
 
 extension SystemOne.Answer: Codable {
-    private enum AnswerType: String, Codable {
-        case choice
-        case noul
-        case score
-    }
-
     private enum CodingKeys: String, CodingKey {
         case type
         case choice
@@ -267,45 +387,48 @@ extension SystemOne.Answer: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
-        switch try container.decode(AnswerType.self, forKey: .type) {
-        case .choice:
+        switch try container.decode(String.self, forKey: .type) {
+        case "choice":
             self = .choice(
                 choice: try container.decode(String.self, forKey: .choice),
-                probabilities: try container.decode(
-                    OrderedObject<Double>.self, forKey: .probabilities),
+                probabilities: try container.decode(OrderedObject<Double>.self, forKey: .probabilities),
                 confidence: try container.decode(Double.self, forKey: .confidence)
             )
-        case .noul:
+        case "noul":
             self = .noul(probability: try container.decode(Double.self, forKey: .noul))
-        case .score:
+        case "score":
             self = .score(
                 score: try container.decode(Double.self, forKey: .score),
                 legend: try container.decode(OrderedObject<String>.self, forKey: .legend),
-                probabilities: try container.decode(
-                    OrderedObject<Double>.self, forKey: .probabilities),
+                probabilities: try container.decode(OrderedObject<Double>.self, forKey: .probabilities),
                 confidence: try container.decode(Double.self, forKey: .confidence)
             )
+        case let type:
+            self.init(type: type, content: .other(try Value.Object(from: decoder)))
         }
     }
 
     public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
+        if case .other(let object) = content {
+            return try object.encode(to: encoder)
+        }
 
-        switch self {
-        case .choice(let choice, let probabilities, let confidence):
-            try container.encode(AnswerType.choice, forKey: .type)
-            try container.encode(choice, forKey: .choice)
-            try container.encode(probabilities, forKey: .probabilities)
-            try container.encode(confidence, forKey: .confidence)
-        case .noul(let probability):
-            try container.encode(AnswerType.noul, forKey: .type)
-            try container.encode(probability, forKey: .noul)
-        case .score(let score, let legend, let probabilities, let confidence):
-            try container.encode(AnswerType.score, forKey: .type)
-            try container.encode(score, forKey: .score)
-            try container.encode(legend, forKey: .legend)
-            try container.encode(probabilities, forKey: .probabilities)
-            try container.encode(confidence, forKey: .confidence)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(type, forKey: .type)
+        switch content {
+        case .choice(let answer):
+            try container.encode(answer.option, forKey: .choice)
+            try container.encode(answer.probabilities, forKey: .probabilities)
+            try container.encode(answer.confidence, forKey: .confidence)
+        case .noul(let answer):
+            try container.encode(answer.probability, forKey: .noul)
+        case .score(let answer):
+            try container.encode(answer.value, forKey: .score)
+            try container.encode(answer.legend, forKey: .legend)
+            try container.encode(answer.probabilities, forKey: .probabilities)
+            try container.encode(answer.confidence, forKey: .confidence)
+        case .other:
+            break
         }
     }
 }

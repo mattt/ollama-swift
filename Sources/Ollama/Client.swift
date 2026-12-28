@@ -1347,6 +1347,67 @@ extension Client {
         }
     }
 
+    /// A request for answers to questions about a state.
+    public struct SystemOneRequest: Hashable, Sendable {
+        /// The name of a model trained for System One, such as `nimble`.
+        public var model: Model.ID
+
+        /// The state that every question is about.
+        public var state: SystemOne.Content
+
+        /// The named questions about the state, in the order that the model reads them.
+        public var questions: OrderedObject<SystemOne.Question>
+
+        /// The images shared by all questions, in request order.
+        ///
+        /// Images require a model with vision, such as Clef.
+        public var images: [Data]?
+
+        /// How long the model stays in memory after the request.
+        public var keepAlive: KeepAlive = .default
+
+        /// Creates a request.
+        ///
+        /// Set the other properties after you create the request.
+        ///
+        /// - Parameters:
+        ///   - model: The name of a model trained for System One, such as `nimble`.
+        ///   - state: The state that every question is about.
+        ///   - questions: The named questions about the state.
+        public init(
+            model: Model.ID,
+            state: SystemOne.Content,
+            questions: OrderedObject<SystemOne.Question>
+        ) {
+            self.model = model
+            self.state = state
+            self.questions = questions
+        }
+
+        fileprivate var params: Value.Object {
+            var params: Value.Object = [
+                "model": .string(model.rawValue),
+                "state": state.value,
+                "questions": .object(Value.Object(questions.map { ($0.key, $0.value.value) })),
+            ]
+            params["images"] = images.map(Value.images)
+            params["keep_alive"] = keepAlive.value
+            return params
+        }
+    }
+
+    /// Answers choice, yes/no, and scoring questions about a state with a System One model.
+    ///
+    /// System One requires Ollama v0.35.0 or later,
+    /// or v0.40.5 or later for cloud models.
+    ///
+    /// - Parameter request: The request.
+    /// - Returns: A `SystemOneResponse` containing the answers and token usage.
+    /// - Throws: An error if the request fails or the response cannot be decoded.
+    public func systemOne(_ request: SystemOneRequest) async throws -> SystemOneResponse {
+        try await fetch(.post, "/v1/systemone", params: request.params)
+    }
+
     /// Answers choice, yes/no, and scoring questions about a state with a System One model.
     ///
     /// System One requires Ollama v0.35.0 or later,
@@ -1371,14 +1432,10 @@ extension Client {
         images: [Data]? = nil,
         keepAlive: KeepAlive = .default
     ) async throws -> SystemOneResponse {
-        var params: Value.Object = [
-            "model": .string(model.rawValue),
-            "state": state.value,
-            "questions": .object(Value.Object(questions.map { ($0.key, $0.value.value) })),
-        ]
-        params["images"] = images.map(Value.images)
-        params["keep_alive"] = keepAlive.value
-        return try await fetch(.post, "/v1/systemone", params: params)
+        var request = SystemOneRequest(model: model, state: state, questions: questions)
+        request.images = images
+        request.keepAlive = keepAlive
+        return try await systemOne(request)
     }
 }
 

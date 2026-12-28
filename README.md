@@ -655,14 +655,14 @@ do {
         ]
     )
 
-    if case .choice(let choice, _, let confidence) = response.answers["label"] {
-        print("Label: \(choice) (confidence: \(confidence))")
+    if let label = response.answers["label"]?.choice {
+        print("Label: \(label.option) (confidence: \(label.confidence))")
     }
-    if case .noul(let probability) = response.answers["refund"] {
-        print("Probability of a refund request: \(probability)")
+    if let refund = response.answers["refund"]?.noul {
+        print("Probability of a refund request: \(refund.probability)")
     }
-    if case .score(let score, _, _, _) = response.answers["urgency"] {
-        print("Urgency: \(score) / 2")
+    if let urgency = response.answers["urgency"]?.score {
+        print("Urgency: \(urgency.value) / 2")
     }
 } catch {
     print("Error: \(error)")
@@ -1045,6 +1045,37 @@ let response = try await client.chat(
 let response = try await client.chat(model: "llama3.2", messages: messages)
 ```
 
+### System One questions and answers are structures
+
+Ollama can add types of questions, and it can add values to an answer.
+You create a question as before, such as `.noul(instructions:)`.
+To read one, use its properties `type`, `choiceCriteria`, `noulCriteria`, and `scoreCriteria`.
+Read an answer from the property for its type:
+
+```swift
+// Before
+if case .choice(let choice, _, let confidence) = response.answers["label"] {
+    print("Label: \(choice) (confidence: \(confidence))")
+}
+if case .noul(let probability) = response.answers["refund"] {
+    print("Probability of a refund request: \(probability)")
+}
+if case .score(let score, _, _, _) = response.answers["urgency"] {
+    print("Urgency: \(score) / 2")
+}
+
+// After
+if let label = response.answers["label"]?.choice {
+    print("Label: \(label.option) (confidence: \(label.confidence))")
+}
+if let refund = response.answers["refund"]?.noul {
+    print("Probability of a refund request: \(refund.probability)")
+}
+if let urgency = response.answers["urgency"]?.score {
+    print("Urgency: \(urgency.value) / 2")
+}
+```
+
 ### `KeepAlive` uses `Duration`
 
 The type `KeepAlive.Duration` is gone, and the case `.duration` has a `Duration` value.
@@ -1243,7 +1274,7 @@ Later 2.x releases can add these without a new major version:
 
 - Optional properties of requests and responses.
 - Constants of `Chat.Message.Role`, `Model.Capability`, `Client.Error.Code`, `Client.DoneReason`,
-  and `Think`.
+  and `Think`, and types of System One answers.
 - Functions, and overloads of functions.
 
 To keep your code compatible, include a default case when you switch over these types,

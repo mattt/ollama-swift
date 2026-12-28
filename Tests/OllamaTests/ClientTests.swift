@@ -315,18 +315,16 @@ struct ClientTests {
 
         #expect(response.usage.inputTokens > 0)
 
-        guard case .choice(let choice, let probabilities, _) = response.answers["label"],
-            case .noul(let refund) = response.answers["refund"],
-            case .score(let urgency, let legend, _, _) = response.answers["urgency"]
-        else {
-            Issue.record("An answer has a different type.")
-            return
-        }
-        #expect(choice == "bug")
-        #expect(Set(probabilities.keys) == ["billing", "bug", "account"])
-        #expect((0...1).contains(refund))
-        #expect((0...2).contains(urgency))
-        #expect(legend.count == 3)
+        let label = try #require(response.answers["label"]?.choice)
+        #expect(label.option == "bug")
+        #expect(Set(label.probabilities.keys) == ["billing", "bug", "account"])
+
+        let refund = try #require(response.answers["refund"]?.noul)
+        #expect((0...1).contains(refund.probability))
+
+        let urgency = try #require(response.answers["urgency"]?.score)
+        #expect((0...2).contains(urgency.value))
+        #expect(urgency.legend.count == 3)
     }
 
     // MARK: Models

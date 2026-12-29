@@ -90,9 +90,9 @@ struct ClientTests {
         let response = try await ollama.embed(model: "llama3.2", input: input)
 
         #expect(!response.embeddings.rawValue.isEmpty)
-        #expect(response.totalDuration > 0)
-        #expect(response.loadDuration > 0)
-        #expect(response.promptEvalCount > 0)
+        #expect(response.totalDuration ?? 0 > 0)
+        #expect(response.loadDuration ?? 0 > 0)
+        #expect(response.promptEvalCount ?? 0 > 0)
     }
 
     @Test
@@ -106,9 +106,9 @@ struct ClientTests {
 
         #expect(response.embeddings.rawValue.count == inputs.count)
         #expect(!response.embeddings.rawValue.isEmpty)
-        #expect(response.totalDuration > 0)
-        #expect(response.loadDuration > 0)
-        #expect(response.promptEvalCount > 0)
+        #expect(response.totalDuration ?? 0 > 0)
+        #expect(response.loadDuration ?? 0 > 0)
+        #expect(response.promptEvalCount ?? 0 > 0)
 
         // Verify each embedding is non-empty
         for embedding in response.embeddings.rawValue {

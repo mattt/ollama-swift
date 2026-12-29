@@ -25,16 +25,19 @@ public final class Client: Sendable {
     public let userAgent: String?
 
     /// The underlying client session.
-    private let session: URLSession
+    let session: URLSession
 
     /// Creates a client with the specified session, host, and user agent.
     ///
+    /// Requests skip the URL cache of the session.
+    ///
     /// - Parameters:
-    ///   - session: The underlying client session. Defaults to `URLSession(configuration: .default)`.
+    ///   - session: The underlying client session.
+    ///     Defaults to a session with the default configuration and no URL cache.
     ///   - host: The host URL to use for requests.
     ///   - userAgent: The value for the `User-Agent` header sent in requests, if any. Defaults to `nil`.
     public init(
-        session: URLSession = URLSession(configuration: .default),
+        session: URLSession = Client.makeDefaultSession(),
         host: URL,
         userAgent: String? = nil
     ) {
@@ -46,6 +49,13 @@ public final class Client: Sendable {
         self.host = host
         self.userAgent = userAgent
         self.session = session
+    }
+
+    @usableFromInline
+    nonisolated static func makeDefaultSession() -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
     }
 
     /// Represents errors that can occur during API operations.
@@ -246,6 +256,12 @@ public final class Client: Sendable {
         }
         var request: URLRequest = URLRequest(url: url)
         request.httpMethod = method.rawValue
+
+        // Skip the URL cache, also if the caller's session has one.
+        // The header prevents the storage of the request, the response, and a permanent redirect.
+        // The policy prevents the use and the update of an existing entry.
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
 
         request.addValue("application/json", forHTTPHeaderField: "Accept")
         if let userAgent {

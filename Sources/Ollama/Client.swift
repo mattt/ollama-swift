@@ -9,8 +9,19 @@ import Foundation
 /// This client provides methods to interact with the Ollama API,
 /// allowing you to generate text, chat, create embeddings, answer decision questions, and manage models.
 ///
-/// - SeeAlso: [Ollama API Documentation](https://github.com/ollama/ollama/blob/main/docs/api.md)
-@MainActor
+/// A client is safe to use from any task or actor.
+/// Requests are encoded and responses are decoded outside the main actor.
+///
+/// If a server redirects a request to another origin, which is a different scheme, host, or port,
+/// the client does not send its ``headers`` or the body of a request there.
+/// It thus does not follow a redirect that keeps the method and the body,
+/// such as one with the status 307 or 308,
+/// unless the redirect only changes `http` to `https` and both addresses have the default ports.
+/// A copy and a deletion follow a redirect only if it keeps the method and the endpoint,
+/// such as `/api/delete`. The part of the path before the endpoint can change.
+/// `URLSession` removes the header `Authorization` after each redirect.
+///
+/// - SeeAlso: [Ollama API Documentation](https://docs.ollama.com/api)
 public final class Client: Sendable {
     /// The default host URL for the Ollama API.
     public static let defaultHost = URL(string: "http://localhost:11434")!
@@ -19,27 +30,64 @@ public final class Client: Sendable {
     public static let `default` = Client(host: defaultHost)
 
     /// The host URL for requests made by the client.
+    ///
+    /// The client appends the path of each endpoint to the path of this URL,
+    /// so a server behind a reverse proxy can have a base path,
+    /// such as `https://example.com/ollama/`.
     public let host: URL
 
     /// The value for the `User-Agent` header sent in requests, if any.
     public let userAgent: String?
 
-    /// The underlying client session.
-    let session: URLSession
+    /// Additional headers sent in requests, by name.
+    ///
+    /// The text of an error does not repeat a key in these headers, see ``Error``.
+    ///
+    /// For a model with a cloud name, such as `gemma4:cloud`,
+    /// an Ollama server forwards these headers to `ollama.com`,
+    /// except for `Authorization`, which it replaces.
+    public let headers: [String: String]
 
-    /// Creates a client with the specified session, host, and user agent.
+    /// The underlying client session.
     ///
     /// Requests skip the URL cache of the session.
+    let session: URLSession
+
+    /// The delegate of each task of the session.
+    private let taskDelegate: TaskDelegate
+
+    /// Whether the client created the session.
+    private let ownsSession: Bool
+
+    /// Creates a client with the specified session, host, user agent, and headers.
+    ///
+    /// To send requests directly to Ollama's cloud,
+    /// use the host `https://ollama.com` and an [API key](https://ollama.com/settings/keys):
+    ///
+    /// ```swift
+    /// let client = Client(
+    ///     host: URL(string: "https://ollama.com")!,
+    ///     headers: ["Authorization": "Bearer \(apiKey)"]
+    /// )
+    /// ```
     ///
     /// - Parameters:
     ///   - session: The underlying client session.
-    ///     Defaults to a session with the default configuration and no URL cache.
-    ///   - host: The host URL to use for requests.
+    ///     If you do not provide one, the client creates a session that waits up to one hour for data,
+    ///     because the server sends nothing while it loads a model
+    ///     or generates a response that is not streamed.
+    ///     `URLSession` sends the `httpAdditionalHeaders` of a session to each address, also after a redirect,
+    ///     so use `headers` for a key.
+    ///   - host: The host URL to use for requests. Do not include `/api`.
     ///   - userAgent: The value for the `User-Agent` header sent in requests, if any. Defaults to `nil`.
+    ///   - headers: Additional headers to send in requests, by name. These replace the client's own headers,
+    ///     but the client adds `no-store` to `Cache-Control`.
+    ///     If a value contains a line break, or a character that is not in Latin-1, each request throws an error.
     public init(
-        session: URLSession = Client.makeDefaultSession(),
+        session: URLSession? = nil,
         host: URL,
-        userAgent: String? = nil
+        userAgent: String? = nil,
+        headers: [String: String] = [:]
     ) {
         var host = host
         if !host.path.hasSuffix("/") {
@@ -48,48 +96,26 @@ public final class Client: Sendable {
 
         self.host = host
         self.userAgent = userAgent
-        self.session = session
+        self.headers = headers
+        self.taskDelegate = TaskDelegate(headers: headers, host: host)
+        self.ownsSession = session == nil
+        self.session = session ?? {
+            let configuration = URLSessionConfiguration.default
+            configuration.timeoutIntervalForRequest = 60 * 60
+            // By default, a seventh request to a host waits until one of the others is complete,
+            // and a stream or a download of a model can take a long time.
+            configuration.httpMaximumConnectionsPerHost = 100
+            configuration.urlCache = nil
+            return URLSession(configuration: configuration)
+        }()
     }
 
-    @usableFromInline
-    nonisolated static func makeDefaultSession() -> URLSession {
-        let configuration = URLSessionConfiguration.default
-        configuration.urlCache = nil
-        return URLSession(configuration: configuration)
-    }
-
-    /// Represents errors that can occur during API operations.
-    public enum Error: Swift.Error, CustomStringConvertible {
-        /// An error encountered while constructing the request.
-        case requestError(String)
-
-        /// An error returned by the Ollama HTTP API.
-        case responseError(response: HTTPURLResponse, detail: String)
-
-        /// An error encountered while decoding the response.
-        case decodingError(response: HTTPURLResponse, detail: String)
-
-        /// An unexpected error.
-        case unexpectedError(String)
-
-        // MARK: CustomStringConvertible
-
-        public var description: String {
-            switch self {
-            case .requestError(let detail):
-                return "Request error: \(detail)"
-            case .responseError(let response, let detail):
-                return "Response error (Status \(response.statusCode)): \(detail)"
-            case .decodingError(let response, let detail):
-                return "Decoding error (Status \(response.statusCode)): \(detail)"
-            case .unexpectedError(let detail):
-                return "Unexpected error: \(detail)"
-            }
+    deinit {
+        // A session keeps its connections open until it is invalidated.
+        // A request or a stream that is not complete keeps the client in memory.
+        if ownsSession {
+            session.finishTasksAndInvalidate()
         }
-    }
-
-    private struct ErrorResponse: Decodable {
-        let error: String
     }
 
     enum Method: String, Hashable {
@@ -98,119 +124,161 @@ public final class Client: Sendable {
         case delete = "DELETE"
     }
 
+    /// Sends a request and returns the body of the response.
+    ///
+    /// - Throws: A ``Error/Code/serverError`` if the status is not in the range 200–299.
+    @discardableResult
+    func send(
+        _ method: Method,
+        _ path: String,
+        params: [String: Value]? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
+        try await send(createRequest(method, path, params: params))
+    }
+
+    /// Sends a request and returns the body of the response.
+    ///
+    /// - Throws: A ``Error/Code/serverError`` if the status is not in the range 200–299,
+    ///   or if the body is an error object,
+    ///   or a `CancellationError` if the task is cancelled.
+    @discardableResult
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        // A session can start a request before it finds that the task is cancelled.
+        try Task.checkCancellation()
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request, delegate: taskDelegate)
+        } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
+            throw CancellationError()
+        }
+        let httpResponse = try validateResponse(response)
+
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw redacted(Error(body: data, response: httpResponse))
+        }
+        // The server can find an error after it sent the status 200.
+        if let error = Error(errorObject: data, response: httpResponse) {
+            throw redacted(error)
+        }
+        return (data, httpResponse)
+    }
+
+    /// Sends a request and decodes the body of the response.
     func fetch<T: Decodable>(
         _ method: Method,
         _ path: String,
         params: [String: Value]? = nil
     ) async throws -> T {
-        let request = try createRequest(method, path, params: params)
-        let (data, response) = try await session.data(for: request)
-        let httpResponse = try validateResponse(response)
+        let (data, response) = try await send(method, path, params: params)
+        guard !data.isEmpty else {
+            var error = Error(.invalidResponse, message: "The response has no body.")
+            error.response = response
+            throw error
+        }
+        return try decode(T.self, from: data, response: response)
+    }
 
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
-
-        switch httpResponse.statusCode {
-        case 200..<300:
-            if T.self == Bool.self {
-                // If T is Bool, we return true for successful response
-                return true as! T
-            } else if data.isEmpty {
-                throw Error.responseError(response: httpResponse, detail: "Empty response body")
-            } else {
-                do {
-                    return try decoder.decode(T.self, from: data)
-                } catch {
-                    throw Error.decodingError(
-                        response: httpResponse,
-                        detail: "Error decoding response: \(error.localizedDescription)"
-                    )
-                }
-            }
-        default:
-            if T.self == Bool.self {
-                return false as! T
-            }
-
-            if let errorDetail = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
-                throw Error.responseError(response: httpResponse, detail: errorDetail.error)
-            }
-
-            if let string = String(data: data, encoding: .utf8) {
-                throw Error.responseError(response: httpResponse, detail: string)
-            }
-
-            throw Error.responseError(response: httpResponse, detail: "Invalid response")
+    /// Decodes a complete response, or one object from a stream.
+    private func decode<T: Decodable>(
+        _ type: T.Type, from data: Data, response: HTTPURLResponse
+    ) throws -> T {
+        do {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
+            return try decoder.decode(type, from: data)
+        } catch {
+            throw redacted(Error(decodingError: error, response: response))
         }
     }
 
+    /// Removes the keys of the client and of its session from the text of an error,
+    /// because a server can repeat a header in its response.
+    private func redacted(_ error: Error) -> Error {
+        var sessionHeaders: [String: String] = [:]
+        for case let (name as String, value as String) in session.configuration.httpAdditionalHeaders ?? [:] {
+            sessionHeaders[name] = value
+        }
+        return error.redacting(Self.secrets(in: headers) + Self.secrets(in: sessionHeaders))
+    }
+
+    /// Sends a request and decodes each line of the response as one object.
+    ///
+    /// If the task that reads the stream is cancelled, the stream throws a `CancellationError`.
+    ///
+    /// - Parameters:
+    ///   - params: The body of the request. If this throws an error, the stream throws it.
+    ///   - isLast: Whether an object is the last one of a complete stream.
+    ///     If the stream ends after a different object, the stream throws an error.
     func fetchStream<T: Decodable & Sendable>(
         _ method: Method,
         _ path: String,
-        params: [String: Value]? = nil
-    ) -> AsyncThrowingStream<T, Swift.Error> {
-        AsyncThrowingStream { continuation in
+        params: @autoclosure @escaping @Sendable () throws -> [String: Value],
+        isLast: @escaping @Sendable (T) -> Bool
+    ) -> ResponseStream<T> {
+        // The task that sends the request is not a child of the current task,
+        // so a cancellation of the current task does not stop it.
+        guard !Task.isCancelled else {
+            return ResponseStream { $0.finish(throwing: CancellationError()) }
+        }
+        return ResponseStream { continuation in
             let task = Task {
-                let decoder = JSONDecoder()
-                decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
-
                 do {
-                    let request = try createRequest(method, path, params: params)
-                    let (bytes, response) = try await session.bytes(for: request)
+                    let request = try createRequest(method, path, params: params())
+                    try Task.checkCancellation()
+                    let (bytes, response) = try await session.bytes(for: request, delegate: taskDelegate)
                     let httpResponse = try validateResponse(response)
 
                     guard (200..<300).contains(httpResponse.statusCode) else {
-                        var errorData = Data()
-                        for try await byte in bytes {
-                            errorData.append(byte)
+                        var body = Data()
+                        for try await byte in bytes.prefix(Self.maximumErrorLength) {
+                            body.append(byte)
                         }
-
-                        if let errorDetail = try? decoder.decode(
-                            ErrorResponse.self, from: errorData)
-                        {
-                            throw Error.responseError(
-                                response: httpResponse, detail: errorDetail.error)
-                        }
-
-                        if let string = String(data: errorData, encoding: .utf8) {
-                            throw Error.responseError(response: httpResponse, detail: string)
-                        }
-
-                        throw Error.responseError(
-                            response: httpResponse, detail: "Invalid response")
+                        throw redacted(Error(body: body, response: httpResponse))
                     }
 
-                    func decode(_ chunk: Data) throws -> T {
-                        do {
-                            return try decoder.decode(T.self, from: chunk)
-                        } catch {
-                            if let failure = try? decoder.decode(ErrorResponse.self, from: chunk) {
-                                throw Error.responseError(response: httpResponse, detail: failure.error)
-                            }
-                            throw error
+                    var isComplete = false
+                    func yield(_ line: Data) throws {
+                        // An error can come with the fields of a normal object.
+                        if let error = Error(errorObject: line, response: httpResponse) {
+                            throw redacted(error)
                         }
+                        let object = try decode(T.self, from: line, response: httpResponse)
+                        isComplete = isLast(object)
+                        continuation.yield(object)
                     }
 
-                    var buffer = Data()
-
+                    // Each line is one JSON object.
+                    var line = Data()
                     for try await byte in bytes {
-                        buffer.append(byte)
-
-                        // Look for newline to separate JSON objects
-                        while let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-                            let chunk = buffer[..<newlineIndex]
-                            buffer = buffer[buffer.index(after: newlineIndex)...]
-
-                            if !chunk.isEmpty {
-                                let decoded = try decode(chunk)
-                                continuation.yield(decoded)
-                            }
+                        if byte != UInt8(ascii: "\n") {
+                            line.append(byte)
+                        } else if !line.isEmpty {
+                            try yield(line)
+                            line.removeAll(keepingCapacity: true)
+                        }
+                    }
+                    var cause: Swift.Error?
+                    if !line.isEmpty {
+                        do {
+                            try yield(line)
+                        } catch let error as Error
+                            where error.code == .decodingFailed && !Self.isJSON(line)
+                        {
+                            // The connection closed in the middle of the line.
+                            isComplete = false
+                            cause = error.underlyingError
                         }
                     }
 
-                    if !buffer.isEmpty {
-                        let decoded = try decode(buffer)
-                        continuation.yield(decoded)
+                    guard isComplete else {
+                        var error = Error(
+                            .incompleteStream,
+                            message: "The stream ended before the server finished the response.")
+                        error.response = httpResponse
+                        error.underlyingError = cause
+                        throw error
                     }
 
                     continuation.finish()
@@ -220,18 +288,41 @@ public final class Client: Sendable {
             }
 
             continuation.onTermination = { _ in
+                // When the consumer's task is cancelled, a stream ends without an error by default,
+                // so a partial response would look like a complete one.
+                // This has no effect if the stream ended before.
+                continuation.finish(throwing: CancellationError())
                 task.cancel()
             }
         }
     }
 
-    private func createRequest(
+    /// The maximum number of bytes that a stream reads from a response with an error status.
+    private static let maximumErrorLength = 1 << 20
+
+    private static func isJSON(_ data: Data) -> Bool {
+        (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) != nil
+    }
+
+    func createRequest(
         _ method: Method,
         _ path: String,
         params: [String: Value]? = nil
     ) throws -> URLRequest {
-        var urlComponents = URLComponents(url: host, resolvingAgainstBaseURL: true)
-        urlComponents?.path = path
+        // `URLSession` drops a value with a line break, and it cuts a value at a character
+        // that is not in Latin-1. It does not report an error.
+        // For example, an API key from a file can end with a line break or start with a byte order mark.
+        let values = headers.merging(["User-Agent": userAgent ?? ""]) { value, _ in value }
+        for (name, value) in values
+        where value.contains(where: \.isNewline) || value.unicodeScalars.contains(where: { $0.value > 0xFF })
+        {
+            throw Error(
+                .invalidRequest,
+                message: "The value of the header \(name) contains a line break or a character outside Latin-1.")
+        }
+
+        var urlComponents = URLComponents(
+            url: host.appending(path: path), resolvingAgainstBaseURL: true)
 
         var httpBody: Data? = nil
         switch method {
@@ -245,40 +336,42 @@ public final class Client: Sendable {
             }
         case .post, .delete:
             if let params {
-                let encoder = JSONEncoder()
-                httpBody = try encoder.encode(params)
+                do {
+                    httpBody = try JSONEncoder().encode(params)
+                } catch {
+                    var requestError = Error(
+                        .invalidRequest, message: "The client cannot encode the request: \(error)")
+                    requestError.underlyingError = error
+                    throw requestError
+                }
             }
         }
 
         guard let url = urlComponents?.url else {
-            throw Error.requestError(
-                #"Unable to construct URL with host "\#(host)" and path "\#(path)""#)
+            throw Error(
+                .invalidRequest,
+                message: #"Unable to construct URL with host "\#(host)" and path "\#(path)""#)
         }
         var request: URLRequest = URLRequest(url: url)
         request.httpMethod = method.rawValue
 
-        // Skip the URL cache, also if the caller's session has one.
-        // The header prevents the storage of the request, the response, and a permanent redirect.
-        // The policy prevents the use and the update of an existing entry.
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-
-        request.addValue("application/json", forHTTPHeaderField: "Accept")
-        if let userAgent {
-            request.addValue(userAgent, forHTTPHeaderField: "User-Agent")
-        }
-
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         if let httpBody {
             request.httpBody = httpBody
-            request.addValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        request.skipCache()
 
         return request
     }
 
     private func validateResponse(_ response: URLResponse) throws -> HTTPURLResponse {
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw Error.unexpectedError("Response is not HTTPURLResponse")
+            throw Error(.invalidResponse, message: "The response is not an HTTP response.")
         }
         return httpResponse
     }
@@ -426,7 +519,10 @@ extension Client {
     ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: An async throwing stream of `GenerateResponse` objects containing generated text chunks and additional information.
-    /// - Throws: An error if the request fails or responses cannot be decoded.
+    ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
+    ///
+    /// - Note: The request starts immediately.
+    ///   If you leave the loop before the last object, the client closes the connection, and the server stops.
     public func generateStream(
         model: Model.ID,
         prompt: String,
@@ -439,22 +535,24 @@ extension Client {
         raw: Bool = false,
         think: Bool? = nil,
         keepAlive: KeepAlive = .default
-    ) -> AsyncThrowingStream<GenerateResponse, Swift.Error> {
-        let params = createGenerateParams(
-            model: model,
-            prompt: prompt,
-            images: images,
-            format: format,
-            options: options,
-            system: system,
-            template: template,
-            context: context,
-            raw: raw,
-            think: think,
-            keepAlive: keepAlive,
-            stream: true
-        )
-        return fetchStream(.post, "/api/generate", params: params)
+    ) -> ResponseStream<GenerateResponse> {
+        fetchStream(
+            .post, "/api/generate",
+            params: self.createGenerateParams(
+                model: model,
+                prompt: prompt,
+                images: images,
+                format: format,
+                options: options,
+                system: system,
+                template: template,
+                context: context,
+                raw: raw,
+                think: think,
+                keepAlive: keepAlive,
+                stream: true
+            )
+        ) { $0.done }
     }
 
     private func createGenerateParams(
@@ -639,7 +737,10 @@ extension Client {
     ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: An async throwing stream of `ChatResponse` objects containing generated message chunks and additional information.
-    /// - Throws: An error if the request fails or responses cannot be decoded.
+    ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
+    ///
+    /// - Note: The request starts immediately.
+    ///   If you leave the loop before the last object, the client closes the connection, and the server stops.
     public func chatStream(
         model: Model.ID,
         messages: [Chat.Message],
@@ -649,19 +750,21 @@ extension Client {
         tools: [any ToolProtocol]? = nil,
         think: Bool? = nil,
         keepAlive: KeepAlive = .default
-    ) throws -> AsyncThrowingStream<ChatResponse, Swift.Error> {
-        let params = try createChatParams(
-            model: model,
-            messages: messages,
-            options: options,
-            template: template,
-            format: format,
-            tools: tools,
-            think: think,
-            keepAlive: keepAlive,
-            stream: true
-        )
-        return fetchStream(.post, "/api/chat", params: params)
+    ) -> ResponseStream<ChatResponse> {
+        fetchStream(
+            .post, "/api/chat",
+            params: try self.createChatParams(
+                model: model,
+                messages: messages,
+                options: options,
+                template: template,
+                format: format,
+                tools: tools,
+                think: think,
+                keepAlive: keepAlive,
+                stream: true
+            )
+        ) { $0.done }
     }
 
     private func createChatParams(
@@ -694,7 +797,7 @@ extension Client {
         }
 
         if let tools {
-            params["tools"] = .array(try tools.map { try Value($0.schema) })
+            params["tools"] = .array(try tools.map(Self.schema))
         }
 
         if let think = think {
@@ -706,6 +809,17 @@ extension Client {
         }
 
         return params
+    }
+
+    private static func schema(of tool: any ToolProtocol) throws -> Value {
+        do {
+            return try Value(tool.schema)
+        } catch {
+            var requestError = Error(
+                .invalidRequest, message: "The client cannot encode the schema of a tool: \(error)")
+            requestError.underlyingError = error
+            throw requestError
+        }
     }
 }
 
@@ -1016,6 +1130,65 @@ extension Client {
     }
 }
 
+// MARK: - Progress
+
+extension Client {
+    /// The progress of a request that pulls, pushes, or creates a model.
+    public struct ProgressResponse: Hashable, Codable, Sendable {
+        /// A description of the current step, such as `pulling manifest`.
+        ///
+        /// The server can add or change these descriptions,
+        /// so show them to the user but do not depend on their text.
+        /// The last status of a complete request is `success`.
+        public var status: String
+
+        /// The digest of the layer that the server transfers.
+        public var digest: String?
+
+        /// The size of the layer in bytes.
+        public var total: Int64?
+
+        /// The number of bytes that the server transferred.
+        ///
+        /// The server omits this value when it is zero.
+        /// The value can decrease when the server repeats a part of the transfer.
+        public var completed: Int64?
+
+        /// Creates a progress object.
+        ///
+        /// - Parameter status: A description of the current step.
+        public init(status: String) {
+            self.status = status
+        }
+
+        /// The part of the current layer that the server transferred, from 0 to 1,
+        /// or `nil` if the current step does not transfer a layer.
+        ///
+        /// A model can have more than one layer.
+        public var fractionCompleted: Double? {
+            guard let total, total > 0 else { return nil }
+            return Double(completed ?? 0) / Double(total)
+        }
+
+        fileprivate var isSuccess: Bool { status == "success" }
+    }
+
+    private func progressStream(
+        _ path: String, params: [String: Value]
+    ) -> ResponseStream<ProgressResponse> {
+        fetchStream(.post, path, params: params) { $0.isSuccess }
+    }
+
+    /// Sends a request and waits until its progress stream is complete.
+    ///
+    /// The request uses a stream, because a response without a stream
+    /// sends no data until the server completes the work,
+    /// and `URLSession` stops a request that receives no data.
+    private func waitForSuccess(_ path: String, params: [String: Value]) async throws {
+        for try await _ in progressStream(path, params: params) {}
+    }
+}
+
 // MARK: - Create Model
 
 extension Client {
@@ -1026,10 +1199,11 @@ extension Client {
     ///   - from: The name of an existing model to create the new model from.
     ///   - system: A system prompt for the new model.
     ///   - template: A prompt template for the new model.
+    ///     Many models have a built-in renderer or a chat template in their file.
+    ///     For a chat with such a model, the server can ignore this template and does not report it.
     ///   - parameters: Model parameters, such as `temperature`.
     ///   - messages: Message history to include in the new model.
-    /// - Returns: `true` if the model was successfully created, otherwise `false`.
-    /// - Throws: An error if the request fails.
+    /// - Throws: An error if the server cannot create the model.
     public func createModel(
         name: Model.ID,
         from: String,
@@ -1037,13 +1211,11 @@ extension Client {
         template: String? = nil,
         parameters: [String: Value]? = nil,
         messages: [Chat.Message]? = nil
-    )
-        async throws -> Bool
-    {
+    ) async throws {
         var params: [String: Value] = [
             "model": .string(name.rawValue),
+            "stream": true,
             "from": .string(from),
-            "stream": false,
         ]
         if let system {
             params["system"] = .string(system)
@@ -1057,37 +1229,7 @@ extension Client {
         if let messages {
             params["messages"] = try Value(messages)
         }
-        return try await fetch(.post, "/api/create", params: params)
-    }
-
-    /// Creates a model from a Modelfile.
-    ///
-    /// - Parameters:
-    ///   - name: The name of the model to create.
-    ///   - modelfile: The contents of the Modelfile.
-    ///   - path: The path to the Modelfile.
-    /// - Returns: `true` if the model was successfully created, otherwise `false`.
-    /// - Throws: An error if the request fails.
-    @available(
-        *, deprecated,
-        message:
-            "Ollama no longer accepts a Modelfile here. Use createModel(name:from:system:template:parameters:messages:)."
-    )
-    public func createModel(
-        name: Model.ID,
-        modelfile: String? = nil,
-        path: String? = nil
-    )
-        async throws -> Bool
-    {
-        var params: [String: Value] = ["name": .string(name.rawValue)]
-        if let modelfile = modelfile {
-            params["modelfile"] = .string(modelfile)
-        }
-        if let path = path {
-            params["path"] = .string(path)
-        }
-        return try await fetch(.post, "/api/create", params: params)
+        try await waitForSuccess("/api/create", params: params)
     }
 }
 
@@ -1099,14 +1241,19 @@ extension Client {
     /// - Parameters:
     ///   - source: The name of the source model.
     ///   - destination: The name of the destination model.
-    /// - Returns: `true` if the model was successfully copied, otherwise `false`.
-    /// - Throws: An error if the request fails.
-    public func copyModel(source: String, destination: String) async throws -> Bool {
+    /// - Returns: The result of the copy.
+    ///   The status is `success`, or a warning if the server copied only a part of the model.
+    /// - Throws: An error if the server cannot copy the model.
+    @discardableResult
+    public func copyModel(source: String, destination: String) async throws -> ProgressResponse {
         let params: [String: Value] = [
             "source": .string(source),
             "destination": .string(destination),
         ]
-        return try await fetch(.post, "/api/copy", params: params)
+        let (data, response) = try await send(.post, "/api/copy", params: params)
+        // Ollama v0.35.0 and earlier versions send no body.
+        guard !data.isEmpty else { return ProgressResponse(status: "success") }
+        return try decode(ProgressResponse.self, from: data, response: response)
     }
 }
 
@@ -1116,10 +1263,9 @@ extension Client {
     /// Deletes a model and its data.
     ///
     /// - Parameter id: The name of the model to delete.
-    /// - Returns: `true` if the model was successfully deleted, otherwise `false`.
-    /// - Throws: An error if the operation fails.
-    public func deleteModel(_ id: Model.ID) async throws -> Bool {
-        return try await fetch(.delete, "/api/delete", params: ["name": .string(id.rawValue)])
+    /// - Throws: An error if the server cannot delete the model.
+    public func deleteModel(_ id: Model.ID) async throws {
+        try await send(.delete, "/api/delete", params: ["model": .string(id.rawValue)])
     }
 }
 
@@ -1128,25 +1274,53 @@ extension Client {
 extension Client {
     /// Downloads a model from the Ollama library.
     ///
+    /// To show the progress of the download, use ``pullModelStream(_:insecure:)``.
+    ///
     /// - Parameters:
     ///   - id: The name of the model to pull.
-    ///   - insecure: If true, allows insecure connections to the library. Only use this if you are pulling from your own library during development.
-    /// - Returns: `true` if the model was successfully pulled, otherwise `false`.
-    /// - Throws: An error if the operation fails.
+    ///   - insecure: If true, the server uses HTTP without encryption to connect to the library. Only use this if you are pulling from your own library during development.
+    /// - Throws: An error if the server cannot pull the model.
     ///
     /// - Note: Cancelled pulls are resumed from where they left off, and multiple calls will share the same download progress.
     public func pullModel(
         _ id: Model.ID,
         insecure: Bool = false
-    )
-        async throws -> Bool
-    {
-        let params: [String: Value] = [
-            "name": .string(id.rawValue),
+    ) async throws {
+        try await waitForSuccess("/api/pull", params: createTransferParams(id, insecure: insecure))
+    }
+
+    /// Downloads a model from the Ollama library, and reports the progress.
+    ///
+    /// ```swift
+    /// for try await progress in client.pullModelStream("llama3.2") {
+    ///     if let fraction = progress.fractionCompleted {
+    ///         print("\(progress.status): \(fraction.formatted(.percent))")
+    ///     } else {
+    ///         print(progress.status)
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - id: The name of the model to pull.
+    ///   - insecure: If true, the server uses HTTP without encryption to connect to the library. Only use this if you are pulling from your own library during development.
+    /// - Returns: A stream of progress objects.
+    ///   The stream throws an error if the server cannot pull the model.
+    ///
+    /// - Note: Cancelled pulls are resumed from where they left off, and multiple calls will share the same download progress.
+    public func pullModelStream(
+        _ id: Model.ID,
+        insecure: Bool = false
+    ) -> ResponseStream<ProgressResponse> {
+        progressStream("/api/pull", params: createTransferParams(id, insecure: insecure))
+    }
+
+    private func createTransferParams(_ id: Model.ID, insecure: Bool) -> [String: Value] {
+        [
+            "model": .string(id.rawValue),
             "insecure": .bool(insecure),
-            "stream": false,
+            "stream": true,
         ]
-        return try await fetch(.post, "/api/pull", params: params)
     }
 }
 
@@ -1155,25 +1329,35 @@ extension Client {
 extension Client {
     /// Uploads a model to a model library.
     ///
+    /// To show the progress of the upload, use ``pushModelStream(_:insecure:)``.
+    ///
     /// - Parameters:
     ///   - id: The name of the model to push in the form of "namespace/model:tag".
-    ///   - insecure: If true, allows insecure connections to the library. Only use this if you are pushing to your library during development.
-    /// - Returns: `true` if the model was successfully pushed, otherwise `false`.
-    /// - Throws: An error if the operation fails.
+    ///   - insecure: If true, the server uses HTTP without encryption to connect to the library. Only use this if you are pushing to your library during development.
+    /// - Throws: An error if the server cannot push the model.
     ///
-    /// - Note: Requires registering for ollama.ai and adding a public key first.
+    /// - Note: Requires an account on ollama.com and a public key that you add to it first.
     public func pushModel(
         _ id: Model.ID,
         insecure: Bool = false
-    )
-        async throws -> Bool
-    {
-        let params: [String: Value] = [
-            "name": .string(id.rawValue),
-            "insecure": .bool(insecure),
-            "stream": false,
-        ]
-        return try await fetch(.post, "/api/push", params: params)
+    ) async throws {
+        try await waitForSuccess("/api/push", params: createTransferParams(id, insecure: insecure))
+    }
+
+    /// Uploads a model to a model library, and reports the progress.
+    ///
+    /// - Parameters:
+    ///   - id: The name of the model to push in the form of "namespace/model:tag".
+    ///   - insecure: If true, the server uses HTTP without encryption to connect to the library. Only use this if you are pushing to your library during development.
+    /// - Returns: A stream of progress objects.
+    ///   The stream throws an error if the server cannot push the model.
+    ///
+    /// - Note: Requires an account on ollama.com and a public key that you add to it first.
+    public func pushModelStream(
+        _ id: Model.ID,
+        insecure: Bool = false
+    ) -> ResponseStream<ProgressResponse> {
+        progressStream("/api/push", params: createTransferParams(id, insecure: insecure))
     }
 }
 
@@ -1241,7 +1425,7 @@ extension Client {
     /// - Throws: An error if the request fails or the response cannot be decoded.
     public func showModel(_ id: Model.ID) async throws -> ShowModelResponse {
         let params: [String: Value] = [
-            "name": .string(id.rawValue)
+            "model": .string(id.rawValue)
         ]
 
         return try await fetch(.post, "/api/show", params: params)

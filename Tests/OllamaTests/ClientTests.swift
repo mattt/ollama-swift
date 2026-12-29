@@ -3,123 +3,253 @@ import Testing
 
 @testable import Ollama
 
-@Suite(
-    .serialized,
-    .disabled(if: ProcessInfo.processInfo.environment["CI"] != nil)
-)
-struct ClientTests {
-    let ollama: Client
-
-    init() async {
-        ollama = await Client(host: Client.defaultHost)
+/// The configuration of the live tests.
+///
+/// The live tests run models, so they run only when you set `OLLAMA_TEST_HOST`,
+/// such as `http://127.0.0.1:11434`.
+/// The server must have the models.
+private enum Live {
+    private static func variable(_ name: String) -> String? {
+        ProcessInfo.processInfo.environment[name]
     }
 
+    static let host = variable("OLLAMA_TEST_HOST").flatMap(URL.init(string:))
+
+    /// A model with the capabilities `completion`, `vision`, `tools`, and `thinking`.
+    static let chatModel = Model.ID(rawValue: variable("OLLAMA_TEST_CHAT_MODEL") ?? "qwen3.5:0.8b")!
+
+    /// A model with the capability `embedding`.
+    static let embedModel = Model.ID(rawValue: variable("OLLAMA_TEST_EMBED_MODEL") ?? "all-minilm")!
+
+    /// A model with the capability `decision`.
+    static let decisionModel = Model.ID(
+        rawValue: variable("OLLAMA_TEST_DECISION_MODEL") ?? "tev1:0.8b")!
+
+    /// Options that give the same response each time.
+    static let options: [String: Value] = ["temperature": 0, "seed": 1, "num_predict": 512]
+}
+
+@Suite(
+    .serialized,
+    .enabled(if: Live.host != nil, "Set OLLAMA_TEST_HOST to run the live tests"),
+    .timeLimit(.minutes(5))
+)
+struct ClientTests {
+    let ollama = Client(host: Live.host ?? Client.defaultHost)
+
+    // MARK: Generate
+
     @Test
-    func testGenerateWithImage() async throws {
-        // Create a transparent 1x1 pixel image
-        let imageData = Data(
-            base64Encoded:
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
-        )!
-        let prompt = "Describe this image in detail."
-
+    func testGenerate() async throws {
         let response = try await ollama.generate(
-            model: "llama3.2",
-            prompt: prompt,
-            images: [imageData]
-        )
+            model: Live.chatModel, prompt: "Write a haiku about llamas.", options: Live.options,
+            think: false)
 
+        #expect(response.model == Live.chatModel)
         #expect(!response.response.isEmpty)
+        #expect(response.thinking == nil)
         #expect(response.done)
-        #expect(response.model == "llama3.2")
-        #expect(response.totalDuration ?? 0 > 0)
-        #expect(response.loadDuration ?? 0 > 0)
+        #expect(abs(response.createdAt.timeIntervalSinceNow) < 60)
+
+        let total = try #require(response.totalDuration)
+        // The unit is nanoseconds.
+        #expect(total > 0 && total < 300e9)
+        #expect(try #require(response.evalDuration) < total)
         #expect(response.promptEvalCount ?? 0 > 0)
+        #expect(response.evalCount ?? 0 > 0)
     }
 
     @Test
     func testGenerateStream() async throws {
-        let response = await ollama.generateStream(
-            model: "llama3.2",
-            prompt: "Write a haiku about llamas."
-        )
-
-        var collect: [String] = []
-        for try await res in response {
-            collect.append(res.response)
+        var responses: [Client.GenerateResponse] = []
+        for try await response in ollama.generateStream(
+            model: Live.chatModel, prompt: "Write a haiku about llamas.", options: Live.options,
+            think: false)
+        {
+            responses.append(response)
         }
 
-        #expect(!collect.isEmpty)
+        #expect(responses.count > 2)
+        #expect(!responses.map(\.response).joined().isEmpty)
+        #expect(responses.last?.done == true)
+        #expect(responses.dropLast().allSatisfy { !$0.done })
     }
 
     @Test
-    func testChatCompletion() async throws {
-        let messages: [Chat.Message] = [
-            .system("You are a helpful AI assistant."),
-            .user("Write a haiku about llamas."),
-        ]
+    func testGenerateWithImage() async throws {
+        // A red square of 64x64 pixels.
+        let image = try #require(Data(base64Encoded: Self.redSquare))
+        let response = try await ollama.generate(
+            model: Live.chatModel,
+            prompt: "What is the color of this image? Answer with one word.",
+            images: [image], options: Live.options, think: false)
 
+        #expect(response.response.lowercased().contains("red"))
+    }
+
+    @Test
+    func testGenerateStopsAtLength() async throws {
+        let response = try await ollama.generate(
+            model: Live.chatModel, prompt: "Count to one hundred.",
+            options: ["num_predict": 4], think: false)
+
+        #expect(response.evalCount == 4)
+    }
+
+    @Test
+    func testLoadAndUnload() async throws {
+        _ = try await ollama.generate(
+            model: Live.chatModel, prompt: "", keepAlive: .minutes(10))
+
+        let running = try #require(
+            try await ollama.listRunningModels().models.first { $0.model == Live.chatModel.rawValue })
+        #expect(running.size > 0)
+        #expect(running.contextLength ?? 0 > 0)
+
+        _ = try await ollama.chat(
+            model: Live.chatModel, messages: [], keepAlive: .forever)
+        _ = try await ollama.generate(model: Live.chatModel, prompt: "", keepAlive: .none)
+        let models = try await ollama.listRunningModels().models
+        #expect(!models.contains { $0.model == Live.chatModel.rawValue })
+    }
+
+    @Test
+    func testGenerateWithFormat() async throws {
+        let schema: Value = [
+            "type": "object",
+            "properties": [
+                "name": ["type": "string"],
+                "hex": ["type": "string"],
+                "count": ["type": "integer"],
+            ],
+            "required": ["name", "hex", "count"],
+        ]
+        let response = try await ollama.generate(
+            model: Live.chatModel, prompt: "Give the name and the hex code of a color, and a number.",
+            format: schema, options: Live.options, think: false)
+
+        let object = try JSONDecoder().decode(
+            [String: Value].self, from: Data(response.response.utf8))
+        #expect(object["name"]?.stringValue != nil)
+        #expect(object["hex"]?.stringValue != nil)
+        #expect(object["count"]?.intValue != nil)
+    }
+
+    // MARK: Chat
+
+    @Test
+    func testChat() async throws {
         let response = try await ollama.chat(
-            model: "llama3.2",
-            messages: messages)
-        #expect(!response.message.content.isEmpty)
+            model: Live.chatModel,
+            messages: [
+                .system("You are a helpful AI assistant."),
+                .user("What is the capital of France? Answer with one word."),
+            ],
+            options: Live.options, think: false)
+
+        #expect(response.message.role == .assistant)
+        #expect(response.message.content.contains("Paris"))
+        #expect(response.message.thinking == nil)
     }
 
     @Test
-    func testChatStream() async throws {
-        let messages: [Chat.Message] = [
-            .system("You are a helpful AI assistant."),
-            .user("Write a haiku about llamas."),
-        ]
-
-        let response = try await ollama.chatStream(
-            model: "llama3.2",
-            messages: messages)
-
-        var collect: [String] = []
-        for try await res in response {
-            collect.append(res.message.content)
+    func testChatStreamWithThinking() async throws {
+        var text = ""
+        var thinking = ""
+        for try await response in ollama.chatStream(
+            model: Live.chatModel, messages: [.user("What is 2 + 2?")],
+            options: ["temperature": 0, "seed": 1, "num_predict": 64], think: true)
+        {
+            text += response.message.content
+            thinking += response.message.thinking ?? ""
         }
 
-        #expect(!collect.isEmpty)
+        #expect(!thinking.isEmpty)
+        #expect(!text.contains("<think>"))
     }
+
+    @Test
+    func testChatWithTool() async throws {
+        var messages: [Chat.Message] = [
+            .user("Use the tool to convert the color with red 1.0, green 1.0, and blue 0.0 to hex.")
+        ]
+        let response = try await ollama.chat(
+            model: Live.chatModel, messages: messages, options: Live.options,
+            tools: [hexColorTool], think: false)
+
+        let call = try #require(response.message.toolCalls?.first)
+        #expect(call.function.name == "rgb_to_hex")
+        #expect(call.id != nil)
+
+        let input = try HexColorInput(
+            red: #require(Double(call.function.arguments["red"] ?? .null, strict: false)),
+            green: #require(Double(call.function.arguments["green"] ?? .null, strict: false)),
+            blue: #require(Double(call.function.arguments["blue"] ?? .null, strict: false)))
+        let result = try await hexColorTool(input)
+
+        messages.append(response.message)
+        messages.append(.tool(result, toolName: call.function.name, toolCallID: call.id))
+        let answer = try await ollama.chat(
+            model: Live.chatModel, messages: messages, options: Live.options,
+            tools: [hexColorTool], think: false)
+        #expect(answer.message.content.lowercased().contains("ffff00"))
+    }
+
+    @Test
+    func testCancelStream() async throws {
+        let task = Task {
+            var count = 0
+            for try await _ in ollama.generateStream(
+                model: Live.chatModel, prompt: "Write a very long story.",
+                options: ["num_predict": 100_000], think: false)
+            {
+                count += 1
+                if count == 3 { break }
+            }
+            return count
+        }
+        #expect(try await task.value == 3)
+
+        let cancelled = Task {
+            for try await _ in ollama.generateStream(
+                model: Live.chatModel, prompt: "Write a very long story.",
+                options: ["num_predict": 100_000], think: false)
+            {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+
+        // The server can answer again immediately.
+        _ = try await ollama.generate(
+            model: Live.chatModel, prompt: "Hi", options: ["num_predict": 1], think: false)
+    }
+
+    // MARK: Embeddings
 
     @Test
     func testEmbed() async throws {
-        let input = "This is a test sentence for embedding."
-        let response = try await ollama.embed(model: "llama3.2", input: input)
+        let one = try await ollama.embed(model: Live.embedModel, input: "Why is the sky blue?")
+        #expect(one.embeddings.rawValue.count == 1)
+        #expect(one.totalDuration ?? 0 > 0)
+        #expect(one.promptEvalCount ?? 0 > 0)
 
-        #expect(!response.embeddings.rawValue.isEmpty)
-        #expect(response.totalDuration ?? 0 > 0)
-        #expect(response.loadDuration ?? 0 > 0)
-        #expect(response.promptEvalCount ?? 0 > 0)
+        let two = try await ollama.embed(
+            model: Live.embedModel, inputs: ["Why is the sky blue?", "Why is the grass green?"])
+        #expect(two.embeddings.rawValue.count == 2)
+
+        // Without input, the server only loads the model, and it reports no durations.
+        let none = try await ollama.embed(model: Live.embedModel, input: "")
+        #expect(none.embeddings.rawValue.isEmpty)
+        #expect(none.totalDuration == nil)
     }
 
-    @Test
-    func testBatchEmbed() async throws {
-        let inputs = [
-            "This is the first test sentence.",
-            "This is the second test sentence.",
-            "This is the third test sentence.",
-        ]
-        let response = try await ollama.embed(model: "llama3.2", inputs: inputs)
-
-        #expect(response.embeddings.rawValue.count == inputs.count)
-        #expect(!response.embeddings.rawValue.isEmpty)
-        #expect(response.totalDuration ?? 0 > 0)
-        #expect(response.loadDuration ?? 0 > 0)
-        #expect(response.promptEvalCount ?? 0 > 0)
-
-        // Verify each embedding is non-empty
-        for embedding in response.embeddings.rawValue {
-            #expect(!embedding.isEmpty)
-        }
-    }
+    // MARK: System One
 
     @Test
     func testSystemOne() async throws {
         let response = try await ollama.systemOne(
-            model: "nimble",
+            model: Live.decisionModel,
             state: "Our checkout has returned 500 errors since 9am.",
             questions: [
                 "label": .choice(
@@ -142,528 +272,110 @@ struct ClientTests {
             ]
         )
 
-        #expect(response.model == "nimble")
         #expect(response.usage.inputTokens > 0)
 
-        guard case .choice(let choice, let probabilities, _) = response.answers["label"] else {
-            Issue.record("Missing or invalid choice answer")
+        guard case .choice(let choice, let probabilities, _) = response.answers["label"],
+            case .noul(let refund) = response.answers["refund"],
+            case .score(let urgency, let legend, _, _) = response.answers["urgency"]
+        else {
+            Issue.record("An answer has a different type.")
             return
         }
-        #expect(probabilities.keys.contains(choice))
-
-        guard case .noul(let probability) = response.answers["refund"] else {
-            Issue.record("Missing or invalid noul answer")
-            return
-        }
-        #expect((0...1).contains(probability))
-
-        guard case .score(let score, let legend, _, _) = response.answers["urgency"] else {
-            Issue.record("Missing or invalid score answer")
-            return
-        }
-        #expect((0...2).contains(score))
+        #expect(choice == "bug")
+        #expect(Set(probabilities.keys) == ["billing", "bug", "account"])
+        #expect((0...1).contains(refund))
+        #expect((0...2).contains(urgency))
         #expect(legend.count == 3)
     }
 
-    @Test
-    func testListModels() async throws {
-        let response = try await ollama.listModels()
+    // MARK: Models
 
-        #expect(!response.models.isEmpty)
-        #expect(response.models.first != nil)
+    @Test
+    func testListAndShowModels() async throws {
+        let models = try await ollama.listModels().models
+        #expect(!models.isEmpty)
+
+        let model = try #require(models.first { $0.name == Live.chatModel.rawValue })
+        #expect(model.capabilities?.isSuperset(of: [.completion, .vision, .tools, .thinking]) == true)
+
+        for model in models {
+            let information = try await ollama.showModel(#require(Model.ID(rawValue: model.name)))
+            #expect(!information.modelfile.isEmpty)
+            #expect(!information.info.isEmpty)
+            #expect(information.capabilities == model.capabilities)
+        }
+    }
+
+    /// Deletes a model after the function that creates and tests it, also if the function throws an error.
+    private func deleting(_ name: Model.ID, after body: () async throws -> Void) async throws {
+        let result: Result<Void, any Error>
+        do {
+            result = .success(try await body())
+        } catch {
+            result = .failure(error)
+        }
+        // The time limit cancels the task of a test, and a cancelled task sends no request.
+        let deletion = await Task { try await ollama.deleteModel(name) }.result
+        try result.get()
+        try deletion.get()
     }
 
     @Test
-    func testListRunningModels() async throws {
-        let _ = try await ollama.listRunningModels()
+    func testCreateCopyAndDeleteModel() async throws {
+        let name: Model.ID = "test-\(UUID().uuidString.lowercased())"
+        let messages: [Chat.Message] = [.user("Who are you?"), .assistant("It's-a me, Mario!")]
+
+        try await deleting(name) {
+            try await ollama.createModel(
+                name: name, from: Live.embedModel.rawValue, system: "You are Mario.",
+                parameters: ["temperature": 0.7], messages: messages)
+
+            let model = try await ollama.showModel(name)
+            #expect(model.parameters?.contains("temperature") == true)
+
+            let copy: Model.ID = "\(name)-copy"
+            try await deleting(copy) {
+                let result = try await ollama.copyModel(source: name.rawValue, destination: copy.rawValue)
+                #expect(result.status == "success")
+            }
+        }
+
+        let error = await #expect(throws: Client.Error.self) {
+            try await ollama.showModel(name)
+        }
+        #expect(error?.statusCode == 404)
+        #expect(error?.message.contains("not found") == true)
+    }
+
+    @Test
+    func testPullModel() async throws {
+        // The server has the model, so it downloads nothing.
+        var last: Client.ProgressResponse?
+        for try await progress in ollama.pullModelStream(Live.embedModel) {
+            last = progress
+        }
+        #expect(last?.status == "success")
+
+        let error = await #expect(throws: Client.Error.self) {
+            try await ollama.pullModel("test-\(UUID().uuidString.lowercased())")
+        }
+        #expect(error?.message.isEmpty == false)
     }
 
     @Test
     func testVersion() async throws {
-        let response = try await ollama.version()
-
-        #expect(!response.version.isEmpty)
-        #expect(response.version.contains("."))
-    }
-
-    @Test(.disabled())
-    func testCreateShowDeleteModel() async throws {
-        let base = "llama3.2"
-        let name: Model.ID = "test-\(UUID().uuidString)"
-        let modelfile =
-            """
-            FROM \(base)
-            PARAMETER temperature 0.7
-            """
-
-        // Create model
-        var success = try await ollama.createModel(name: name, modelfile: modelfile)
-        #expect(success)
-
-        // Show model
-        let response = try await ollama.showModel(name)
-        #expect(response.details.parentModel?.hasPrefix(base + ":") ?? false)
-
-        // Delete model
-        success = try await ollama.deleteModel(name)
-        #expect(success)
-
-        // Verify deletion
-        do {
-            _ = try await ollama.showModel(name)
-            Issue.record("Model should have been deleted")
-        } catch {
-            // Expected error
-        }
+        #expect(try await ollama.version().version.contains("."))
     }
 
     @Test
-    func testGenerateWithFormat() async throws {
-        // Test string format
-        do {
-            let response = try await ollama.generate(
-                model: "llama3.2",
-                prompt: "List 3 colors and their hex codes.",
-                format: "json"
-            )
-
-            #expect(!response.response.isEmpty)
-            #expect(response.done)
-
-            // Verify response is valid JSON
-            let data = response.response.data(using: .utf8)!
-            let _ = try JSONSerialization.jsonObject(with: data)
+    func testErrors() async throws {
+        let missing = await #expect(throws: Client.Error.self) {
+            for try await _ in ollama.chatStream(model: "missing", messages: [.user("Hi")]) {}
         }
-
-        // Test JSON schema format
-        do {
-            let schema: Value = [
-                "type": "object",
-                "properties": [
-                    "colors": [
-                        "type": "array",
-                        "items": [
-                            "type": "object",
-                            "properties": [
-                                "name": ["type": "string"],
-                                "hex": ["type": "string"],
-                            ],
-                            "required": ["name", "hex"],
-                        ],
-                    ]
-                ],
-                "required": ["colors"],
-            ]
-
-            let response = try await ollama.generate(
-                model: "llama3.2",
-                prompt: "List 3 colors and their hex codes.",
-                format: schema
-            )
-
-            #expect(!response.response.isEmpty)
-            #expect(response.done)
-
-            // Verify response matches schema
-            let data = response.response.data(using: .utf8)!
-            let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-            #expect(json["colors"] is [[String: String]])
-        }
+        #expect(missing?.code == .serverError)
+        #expect(missing?.statusCode == 404)
     }
 
-    @Test
-    func testChatWithFormat() async throws {
-        let messages: [Chat.Message] = [
-            .system("You are a helpful AI assistant."),
-            .user("List 3 programming languages and when they were created."),
-        ]
-
-        // Test string format
-        do {
-            let response = try await ollama.chat(
-                model: "llama3.2",
-                messages: messages,
-                format: "json"
-            )
-
-            #expect(!response.message.content.isEmpty)
-
-            // Verify response is valid JSON
-            let data = response.message.content.data(using: .utf8)!
-            let _ = try JSONSerialization.jsonObject(with: data)
-        }
-
-        // Test JSON schema format
-        do {
-            let schema: Value = [
-                "type": "object",
-                "properties": [
-                    "languages": [
-                        "type": "array",
-                        "items": [
-                            "type": "object",
-                            "properties": [
-                                "name": ["type": "string"],
-                                "year": ["type": "integer"],
-                                "creator": ["type": "string"],
-                            ],
-                            "required": ["name", "year"],
-                        ],
-                    ]
-                ],
-                "required": ["languages"],
-            ]
-
-            let response = try await ollama.chat(
-                model: "llama3.2",
-                messages: messages,
-                format: schema
-            )
-
-            #expect(!response.message.content.isEmpty)
-
-            // Verify response matches schema
-            let data = response.message.content.data(using: .utf8)!
-            let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-            #expect(json["languages"] is [[String: Any]])
-        }
-    }
-
-    @Test
-    func testChatWithTool() async throws {
-        let messages: [Chat.Message] = [
-            .system(
-                """
-                You are a helpful AI assistant that can convert colors.
-                When asked about colors, use the rgb_to_hex tool to convert them.
-                """),
-            .user("What's the hex code for yellow?"),
-        ]
-
-        let response = try await ollama.chat(
-            model: "llama3.2",
-            messages: messages,
-            tools: [hexColorTool]
-        )
-
-        #expect(response.message.toolCalls?.count == 1)
-        guard let toolCall = response.message.toolCalls?.first else {
-            Issue.record("No tool call found in response")
-            return
-        }
-
-        #expect(toolCall.function.name == "rgb_to_hex")
-        let args = toolCall.function.arguments
-        guard let red = Double(args["red"]!, strict: false),
-            let green = Double(args["green"]!, strict: false),
-            let blue = Double(args["blue"]!, strict: false)
-        else {
-            Issue.record("Failed to convert arguments to Double")
-            return
-        }
-        #expect(red == 1.0)
-        #expect(green == 1.0)
-        #expect(blue == 0.0)
-    }
-
-    @Test
-    func testChatStreamWithTool() async throws {
-        let messages: [Chat.Message] = [
-            .system(
-                """
-                You are a helpful AI assistant that can convert colors.
-                When asked about colors, use the rgb_to_hex tool to convert them.
-                """),
-            .user("What's the hex code for yellow?"),
-        ]
-
-        let stream = try await ollama.chatStream(
-            model: "llama3.2",
-            messages: messages,
-            tools: [hexColorTool]
-        )
-
-        var foundToolCall = false
-
-        for try await res in stream {
-            // Check for tool calls in the message
-            if let toolCalls = res.message.toolCalls,
-                let toolCall = toolCalls.first,
-                toolCall.function.name == "rgb_to_hex"
-            {
-                foundToolCall = true
-
-                // Check if we can get the color values
-                if let redValue = toolCall.function.arguments["red"],
-                    let greenValue = toolCall.function.arguments["green"],
-                    let blueValue = toolCall.function.arguments["blue"]
-                {
-                    // Try to convert to Double and validate
-                    if let redDouble = Double(redValue, strict: false),
-                        let greenDouble = Double(greenValue, strict: false),
-                        let blueDouble = Double(blueValue, strict: false)
-                    {
-                        // Verify yellow color values (1.0, 1.0, 0.0)
-                        #expect(redDouble == 1.0, "Invalid red value: \(redDouble)")
-                        #expect(greenDouble == 1.0, "Invalid green value: \(greenDouble)")
-                        #expect(blueDouble == 0.0, "Invalid blue value: \(blueDouble)")
-                    }
-                }
-            }
-        }
-
-        #expect(foundToolCall, "No tool call found in any stream message")
-    }
-
-    @Test
-    func testGenerateWithThinking() async throws {
-        // Test with thinking enabled (using deepseek-r1 which supports thinking)
-        do {
-            let response = try await ollama.generate(
-                model: "deepseek-r1:8b",
-                prompt: "What is 9.9 + 9.11? Think about this carefully.",
-                think: true
-            )
-
-            #expect(!response.response.isEmpty)
-            #expect(response.done)
-            #expect(response.thinking != nil)
-            #expect(!response.thinking!.isEmpty)
-            #expect(response.model.rawValue.contains("deepseek-r1"))
-        } catch {
-            // Model might not be available, skip this test
-            print("Skipping thinking test: \(error)")
-        }
-    }
-
-    @Test
-    func testGenerateStreamWithThinking() async throws {
-        // Test streaming with thinking enabled
-        do {
-            let stream = await ollama.generateStream(
-                model: "deepseek-r1:8b",
-                prompt: "Count from 1 to 5. Show your reasoning.",
-                think: true
-            )
-
-            var responses: [Client.GenerateResponse] = []
-            var foundThinking = false
-
-            for try await res in stream {
-                responses.append(res)
-                if res.thinking != nil && !res.thinking!.isEmpty {
-                    foundThinking = true
-                }
-            }
-
-            #expect(!responses.isEmpty)
-            #expect(foundThinking, "Expected to find thinking content in stream")
-        } catch {
-            // Model might not be available, skip this test
-            print("Skipping thinking stream test: \(error)")
-        }
-    }
-
-    @Test
-    func testGenerateWithoutThinking() async throws {
-        // Test with thinking explicitly disabled
-        let response = try await ollama.generate(
-            model: "llama3.2",
-            prompt: "What is 2 + 2?",
-            think: false
-        )
-
-        #expect(!response.response.isEmpty)
-        #expect(response.done)
-        // Should not have thinking content when disabled
-        #expect(response.thinking == nil)
-    }
-
-    @Test
-    func testChatWithThinking() async throws {
-        let messages: [Chat.Message] = [
-            .system("You are a helpful mathematician."),
-            .user("What is 17 * 23? Please show your reasoning step by step."),
-        ]
-
-        // Test with thinking enabled (using deepseek-r1 which supports thinking)
-        do {
-            let response = try await ollama.chat(
-                model: "deepseek-r1:8b",
-                messages: messages,
-                think: true
-            )
-
-            #expect(!response.message.content.isEmpty)
-            #expect(response.message.role == .assistant)
-            #expect(response.message.thinking != nil)
-            #expect(!response.message.thinking!.isEmpty)
-        } catch {
-            // Model might not be available, skip this test
-            print("Skipping chat thinking test: \(error)")
-        }
-    }
-
-    @Test
-    func testChatStreamWithThinking() async throws {
-        let messages: [Chat.Message] = [
-            .system("You are a helpful assistant."),
-            .user(
-                "Solve this riddle: I have cities, but no houses. I have mountains, but no trees. What am I?"
-            ),
-        ]
-
-        // Test streaming with thinking enabled
-        do {
-            let stream = try await ollama.chatStream(
-                model: "deepseek-r1:8b",
-                messages: messages,
-                think: true
-            )
-
-            var responses: [Client.ChatResponse] = []
-            var foundThinking = false
-
-            for try await res in stream {
-                responses.append(res)
-                if res.message.thinking != nil && !res.message.thinking!.isEmpty {
-                    foundThinking = true
-                }
-            }
-
-            #expect(!responses.isEmpty)
-            #expect(foundThinking, "Expected to find thinking content in chat stream")
-        } catch {
-            // Model might not be available, skip this test
-            print("Skipping chat thinking stream test: \(error)")
-        }
-    }
-
-    @Test
-    func testChatWithoutThinking() async throws {
-        let messages: [Chat.Message] = [
-            .system("You are a helpful assistant."),
-            .user("What is the capital of France?"),
-        ]
-
-        // Test with thinking explicitly disabled
-        let response = try await ollama.chat(
-            model: "llama3.2",
-            messages: messages,
-            think: false
-        )
-
-        #expect(!response.message.content.isEmpty)
-        #expect(response.message.role == .assistant)
-        // Should not have thinking content when disabled
-        #expect(response.message.thinking == nil)
-    }
-
-    @Test
-    func testChatWithToolsMultipleTurns() async throws {
-        enum ColorError: Error {
-            case unknownColor(String)
-        }
-
-        // Create a color name mapping tool
-        let colorNameTool = Tool<String, HexColorInput>(
-            name: "lookup_color",
-            description: "Gets the RGB values (0-1) for common HTML color names",
-            parameters: [
-                "colorName": [
-                    "type": "string",
-                    "description": "Name of the HTML color",
-                ]
-            ],
-            required: ["colorName"]
-        ) { colorName in
-            let colors: [String: HexColorInput] = [
-                "papayawhip": .init(red: 1.0, green: 0.937, blue: 0.835),
-                "cornflowerblue": .init(red: 0.392, green: 0.584, blue: 0.929),
-                "mediumseagreen": .init(red: 0.235, green: 0.702, blue: 0.443),
-            ]
-
-            guard let color = colors[colorName.lowercased()] else {
-                throw ColorError.unknownColor(colorName)
-            }
-            return color
-        }
-
-        // First request - get RGB values
-        var messages: [Chat.Message] = [
-            .system(
-                """
-                You are a helpful AI assistant that can help with color conversions.
-                First, use the lookup_color tool to get RGB values for color names.
-                """),
-            .user("What is the RGB for papayawhip?"),
-        ]
-
-        var response: Client.ChatResponse
-
-        // First turn
-        do {
-            response = try await ollama.chat(
-                model: "llama3.2",
-                messages: messages,
-                tools: [colorNameTool]
-            )
-
-            // Verify color tool call
-            #expect(response.message.toolCalls?.count == 1)
-            guard let colorCall = response.message.toolCalls?.first else {
-                Issue.record("Missing color tool call")
-                return
-            }
-            #expect(colorCall.function.name == "lookup_color")
-
-            guard let colorName = colorCall.function.arguments["colorName"]?.stringValue else {
-                Issue.record("Missing color name")
-                return
-            }
-            #expect(colorName == "papayawhip")
-
-            let color = try await colorNameTool(colorName)
-            guard let colorJSON = String(data: try JSONEncoder().encode(color), encoding: .utf8)
-            else {
-                Issue.record("Failed to encode color")
-                return
-            }
-            messages.append(.tool(colorJSON))
-        }
-
-        // Second turn
-        do {
-            messages.append(.user("Now convert those RGB values to hex."))
-
-            // Second request - convert to hex
-            response = try await ollama.chat(
-                model: "llama3.2",
-                messages: messages,
-                tools: [hexColorTool]
-            )
-
-            // Verify hex tool call
-            #expect(response.message.toolCalls?.count == 1)
-            guard let hexCall = response.message.toolCalls?.first else {
-                Issue.record("Missing hex tool call")
-                return
-            }
-            #expect(hexCall.function.name == "rgb_to_hex")
-
-            // Verify RGB values
-            guard let red = Double(hexCall.function.arguments["red"]!, strict: false),
-                let green = Double(hexCall.function.arguments["green"]!),
-                let blue = Double(hexCall.function.arguments["blue"]!)
-            else {
-                Issue.record("Failed to parse RGB values")
-                return
-            }
-
-            // Allow for some floating point variance
-            #expect(abs(red - 1.0) < 0.1)
-            #expect(abs(green - 0.937) < 0.1)
-            #expect(abs(blue - 0.835) < 0.1)
-        }
-    }
+    private static let redSquare =
+        "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAS0lEQVR42u3PQQkAAAgAsetfWiP4FgYrsKZeS0BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDgsqnc8OJg6Ln3AAAAAElFTkSuQmCC"
 }

@@ -78,14 +78,20 @@ struct EndpointTests {
     }
 
     @Test
-    func embedForwardsParameters() async throws {
+    func embedForwardsParametersAndKeepsMedia() async throws {
         let server = StubServer(.json(#"{"model":"m","embeddings":[]}"#))
-        _ = try await server.client().embed(
-            model: "m", input: "a", truncate: false, options: ["num_ctx": 8])
+        let client = server.client()
+        _ = try await client.embed(model: "m", input: "a", truncate: false, options: ["num_ctx": 8])
+        _ = try await client.embed(
+            .init(
+                model: "m",
+                inputs: [.init(text: "a", image: Data([1])), .init(text: "a", audio: Data([1]))]))
 
         #expect(
-            try server.request().text
-                == #"{"model":"m","input":"a","truncate":false,"options":{"num_ctx":8}}"#)
+            server.requests.map(\.text) == [
+                #"{"model":"m","input":["a"],"truncate":false,"options":{"num_ctx":8}}"#,
+                #"{"model":"m","input":[{"text":"a","image":"AQ=="},{"text":"a","audio":"AQ=="}],"truncate":true}"#,
+            ])
     }
 
     @Test

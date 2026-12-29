@@ -1,6 +1,11 @@
 import struct Foundation.Data
 
 extension Value {
+    /// Images as Ollama expects them: base64 text without the prefix of a data URL.
+    static func images(_ images: [Data]) -> Value {
+        .array(images.map { .string($0.base64EncodedString()) })
+    }
+
     /// The value as JSON text, with the keys of each object in order.
     ///
     /// `JSONEncoder` does not keep the order of keys, and it writes `0.00005` as `5e-05`.

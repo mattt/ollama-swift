@@ -65,11 +65,15 @@ struct ClientTests {
 
     @Test
     func testGenerateStream() async throws {
+        var request = Client.GenerateRequest(
+            model: Live.chatModel, prompt: "Write a haiku about llamas.")
+        request.options = Live.options
+        request.think = false
+        request.logprobs = true
+        request.topLogprobs = 2
+
         var responses: [Client.GenerateResponse] = []
-        for try await response in ollama.generateStream(
-            model: Live.chatModel, prompt: "Write a haiku about llamas.", options: Live.options,
-            think: false)
-        {
+        for try await response in ollama.generateStream(request) {
             responses.append(response)
         }
 
@@ -77,6 +81,21 @@ struct ClientTests {
         #expect(!responses.map(\.response).joined().isEmpty)
         #expect(responses.last?.done == true)
         #expect(responses.dropLast().allSatisfy { !$0.done && $0.doneReason == nil })
+
+        let logprobs = responses.flatMap { $0.logprobs ?? [] }
+        #expect(!logprobs.isEmpty)
+        #expect(logprobs.allSatisfy { $0.logprob <= 0 && $0.topLogprobs?.count == 2 })
+    }
+
+    @Test
+    func testGenerateWithSuffix() async throws {
+        var request = Client.GenerateRequest(
+            model: Live.insertModel, prompt: "def add(a, b):\n    ")
+        request.suffix = "\n\nprint(add(1, 2))"
+        request.options = Live.options
+
+        let response = try await ollama.generate(request)
+        #expect(response.response.contains("return"))
     }
 
     @Test
@@ -253,9 +272,12 @@ struct ClientTests {
         #expect(one.totalDuration ?? .zero > .zero)
         #expect(one.promptEvalCount ?? 0 > 0)
 
-        let two = try await ollama.embed(
+        var request = Client.EmbedRequest(
             model: Live.embedModel, inputs: ["Why is the sky blue?", "Why is the grass green?"])
-        #expect(two.embeddings.rawValue.count == 2)
+        request.dimensions = 64
+        request.keepAlive = .none
+        let two = try await ollama.embed(request)
+        #expect(two.embeddings.rawValue.map(\.count) == [64, 64])
 
         // Without input, the server only loads the model, and it reports no durations.
         let none = try await ollama.embed(model: Live.embedModel, input: "")
@@ -293,18 +315,16 @@ struct ClientTests {
 
         #expect(response.usage.inputTokens > 0)
 
-        guard case .choice(let choice, let probabilities, _) = response.answers["label"],
-            case .noul(let refund) = response.answers["refund"],
-            case .score(let urgency, let legend, _, _) = response.answers["urgency"]
-        else {
-            Issue.record("An answer has a different type.")
-            return
-        }
-        #expect(choice == "bug")
-        #expect(Set(probabilities.keys) == ["billing", "bug", "account"])
-        #expect((0...1).contains(refund))
-        #expect((0...2).contains(urgency))
-        #expect(legend.count == 3)
+        let label = try #require(response.answers["label"]?.choice)
+        #expect(label.option == "bug")
+        #expect(Set(label.probabilities.keys) == ["billing", "bug", "account"])
+
+        let refund = try #require(response.answers["refund"]?.noul)
+        #expect((0...1).contains(refund.probability))
+
+        let urgency = try #require(response.answers["urgency"]?.score)
+        #expect((0...2).contains(urgency.value))
+        #expect(urgency.legend.count == 3)
     }
 
     // MARK: Models
@@ -331,6 +351,10 @@ struct ClientTests {
             #expect(information.modifiedAt != nil)
             #expect(information.tensors == nil)
         }
+
+        var request = Client.ShowModelRequest(model: Live.embedModel)
+        request.verbose = true
+        #expect(try await ollama.showModel(request).tensors?.isEmpty == false)
     }
 
     /// Deletes a model after the function that creates and tests it, also if the function throws an error.
@@ -403,6 +427,15 @@ struct ClientTests {
         }
         #expect(missing?.code == .serverError)
         #expect(missing?.statusCode == 404)
+
+        let invalid = await #expect(throws: Client.Error.self) {
+            var request = Client.GenerateRequest(model: Live.embedModel, prompt: "Hi")
+            request.logprobs = true
+            request.topLogprobs = 21
+            _ = try await ollama.generate(request)
+        }
+        #expect(invalid?.statusCode == 400)
+        #expect(invalid?.message == "top_logprobs must be between 0 and 20")
     }
 
     private static let redSquare =

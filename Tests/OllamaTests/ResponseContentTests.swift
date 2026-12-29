@@ -178,6 +178,8 @@ struct ResponseContentTests {
                 SystemOne.Answer.score(
                     score: 1.5, legend: ["0": "Low"], probabilities: ["0": 1], confidence: 0.25))
                 == #"{"confidence":0.25,"legend":{"0":"Low"},"probabilities":{"0":1},"score":1.5,"type":"score"}"#)
+        let text = #"{"rank":["b","a"],"type":"rank"}"#
+        #expect(try json(decode(SystemOne.Answer.self, text)) == text)
     }
 
     @Test
@@ -229,6 +231,7 @@ struct ResponseContentTests {
                 "completion", "tools", "insert", "vision", "embedding", "thinking", "image", "audio",
                 "decision", "speech",
             ])
+        #expect([Think.low, .medium, .high, .max].map(\.level) == ["low", "medium", "high", "max"])
         #expect(try decode(Model.Capability.self, #""New""#).rawValue == "New")
     }
 }

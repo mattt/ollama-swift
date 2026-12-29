@@ -412,7 +412,7 @@ extension Client {
         /// A token can be a part of a character, so its text can be incomplete.
         public var bytes: [UInt8]?
 
-        /// The most probable tokens at this position.
+        /// The most probable tokens at this position, if the request asks for them.
         public var topLogprobs: [Candidate]?
 
         private enum CodingKeys: String, CodingKey {
@@ -455,15 +455,15 @@ extension Client {
         public var doneReason: DoneReason?
         /// The context of the generation, for use in the next request.
         ///
-        /// Ollama has deprecated the context. Use `chat` for a conversation.
+        /// Ollama has deprecated the context. Use ``Client/chat(_:)`` for a conversation.
         public var context: [Int]?
         /// The thinking process of the model.
         public var thinking: String?
         /// The functions that the model asks you to call.
         ///
-        /// Only some models give these for a prompt. Use `chat` to provide tools.
+        /// Only some models give these for a prompt. Use ``Client/chat(_:)`` to provide tools.
         public var toolCalls: [Chat.Message.ToolCall]?
-        /// The log probabilities of the generated tokens.
+        /// The log probabilities of the generated tokens, if the request asks for them.
         public var logprobs: [Logprob]?
 
         /// The total duration of the generation.
@@ -548,19 +548,162 @@ extension Client {
         }
     }
 
+    /// A request for a response to a prompt.
+    ///
+    /// ```swift
+    /// var request = Client.GenerateRequest(model: "codellama:code", prompt: "def add(")
+    /// request.suffix = "return c"
+    /// let response = try await client.generate(request)
+    /// ```
+    public struct GenerateRequest: Hashable, Sendable {
+        /// The name of the model to use for generation.
+        public var model: Model.ID
+
+        /// The prompt to generate a response for.
+        ///
+        /// If the prompt is empty, the server loads the model and generates nothing.
+        public var prompt: String
+
+        /// The text after the response, for a model that can insert text.
+        ///
+        /// Requires a model with the ``Model/Capability/insert`` capability.
+        public var suffix: String?
+
+        /// The images for a multimodal model.
+        ///
+        /// Models that support audio also accept WAV data.
+        public var images: [Data]?
+
+        /// The format of the response: `"json"`, or a JSON schema for the response.
+        public var format: Value?
+
+        /// Additional model parameters, such as `temperature`.
+        public var options: [String: Value]?
+
+        /// The system message, which overrides the one of the model.
+        public var system: String?
+
+        /// The prompt template, which overrides the one of the model.
+        public var template: String?
+
+        /// The context from a previous response.
+        ///
+        /// Ollama has deprecated the context. Use ``Client/chat(_:)`` for a conversation.
+        public var context: [Int]?
+
+        /// Whether the server gives the prompt to the model without formatting.
+        ///
+        /// If the value is `true`, the server gives an error for a request
+        /// that has ``system``, ``template``, or ``context``.
+        public var raw = false
+
+        /// Whether the model thinks before it responds, or a level of thinking.
+        ///
+        /// If the value is `nil`, the server uses the default of the model.
+        public var think: Think?
+
+        /// How long the model stays in memory after the request.
+        public var keepAlive: KeepAlive = .default
+
+        /// Whether the server removes a part of a prompt that is longer than the context length.
+        ///
+        /// If the value is `false`, the server can give an error for such a prompt.
+        /// If the value is `nil`, the server uses its default, which is `true`.
+        ///
+        /// The value has no effect for a model in the safetensors format.
+        /// For such a model, the server gives an error for a prompt that is too long.
+        public var truncate: Bool?
+
+        /// Whether the server removes the start of the context when the response fills it.
+        ///
+        /// If the value is `false`, the response stops with the reason ``DoneReason/length``,
+        /// and the server gives an error for a prompt that fills the context.
+        /// If the value is `nil`, the server uses the default of the model.
+        /// Some models, such as the ones with vision, cannot do this.
+        public var shift: Bool?
+
+        /// Whether the response includes the log probability of each generated token.
+        public var logprobs = false
+
+        /// The number of the most probable tokens to include for each position, from 0 to 20.
+        ///
+        /// The server uses this value only if ``logprobs`` is `true`.
+        public var topLogprobs: Int?
+
+        /// Creates a request.
+        ///
+        /// Set the other properties after you create the request.
+        ///
+        /// - Parameters:
+        ///   - model: The name of the model to use for generation.
+        ///   - prompt: The prompt to generate a response for.
+        public init(model: Model.ID, prompt: String) {
+            self.model = model
+            self.prompt = prompt
+        }
+
+        fileprivate func params(stream: Bool) -> Value.Object {
+            var params: Value.Object = [
+                "model": .string(model.rawValue),
+                "prompt": .string(prompt),
+                "stream": .bool(stream),
+                "raw": .bool(raw),
+            ]
+            params["suffix"] = suffix.map { .string($0) }
+            params["images"] = images.map(Value.images)
+            params["format"] = format
+            params["options"] = options.map { .object(Value.Object($0)) }
+            params["system"] = system.map { .string($0) }
+            params["template"] = template.map { .string($0) }
+            params["context"] = context.map { .array($0.map { .int($0) }) }
+            params["think"] = think?.requestValue
+            params["keep_alive"] = keepAlive.value
+            params["truncate"] = truncate.map { .bool($0) }
+            params["shift"] = shift.map { .bool($0) }
+            params["logprobs"] = logprobs ? true : nil
+            params["top_logprobs"] = topLogprobs.map { .int($0) }
+            return params
+        }
+    }
+
+    /// Generates a response to a prompt.
+    ///
+    /// - Parameter request: The request.
+    /// - Returns: A `GenerateResponse` containing the generated text and additional information.
+    /// - Throws: An error if the request fails or the response cannot be decoded.
+    public func generate(_ request: GenerateRequest) async throws -> GenerateResponse {
+        try await fetch(.post, "/api/generate", params: request.params(stream: false))
+    }
+
+    /// Generates a streaming response to a prompt.
+    ///
+    /// - Parameter request: The request.
+    /// - Returns: An async throwing stream of `GenerateResponse` objects containing generated text chunks and additional information.
+    ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
+    ///
+    /// - Note: The request starts immediately.
+    ///   If you leave the loop before the last object, the client closes the connection, and the server stops.
+    public func generateStream(
+        _ request: GenerateRequest
+    ) -> ResponseStream<GenerateResponse> {
+        fetchStream(.post, "/api/generate", params: request.params(stream: true)) { $0.done }
+    }
+
     /// Generates a response for a given prompt with a provided model.
+    ///
+    /// For more controls, use ``generate(_:)``.
     ///
     /// - Parameters:
     ///   - model: The name of the model to use for generation.
     ///   - prompt: The prompt to generate a response for.
-    ///   - images: Optional list of base64-encoded images (for multimodal models).
+    ///   - images: Optional list of image data (for multimodal models).
     ///   - format: Optional format specification. Can be either a string ("json") or a JSON schema to constrain the model's output.
     ///   - options: Additional model parameters as specified in the Modelfile documentation.
     ///   - system: System message to override what is defined in the Modelfile.
     ///   - template: The prompt template to use (overrides what is defined in the Modelfile).
     ///   - context: The context parameter returned from a previous request to keep a short conversational memory.
-    ///   - raw: If true, no formatting will be applied to the prompt.
-    ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
+    ///   - raw: If true, no formatting will be applied to the prompt. The server gives an error if you also set `system`, `template`, or `context`.
+    ///   - think: Whether the model thinks before it responds, or a level of thinking. Requires thinking support from the model. Defaults to `nil`, which uses the default of the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: A `GenerateResponse` containing the generated text and additional information.
     /// - Throws: An error if the request fails or the response cannot be decoded.
@@ -574,39 +717,37 @@ extension Client {
         template: String? = nil,
         context: [Int]? = nil,
         raw: Bool = false,
-        think: Bool? = nil,
+        think: Think? = nil,
         keepAlive: KeepAlive = .default
     ) async throws -> GenerateResponse {
-        let params = createGenerateParams(
-            model: model,
-            prompt: prompt,
-            images: images,
-            format: format,
-            options: options,
-            system: system,
-            template: template,
-            context: context,
-            raw: raw,
-            think: think,
-            keepAlive: keepAlive,
-            stream: false
-        )
-        return try await fetch(.post, "/api/generate", params: params)
+        var request = GenerateRequest(model: model, prompt: prompt)
+        request.images = images
+        request.format = format
+        request.options = options
+        request.system = system
+        request.template = template
+        request.context = context
+        request.raw = raw
+        request.think = think
+        request.keepAlive = keepAlive
+        return try await generate(request)
     }
 
     /// Generates a streaming response for a given prompt with a provided model.
     ///
+    /// For more controls, use ``generateStream(_:)``.
+    ///
     /// - Parameters:
     ///   - model: The name of the model to use for generation.
     ///   - prompt: The prompt to generate a response for.
-    ///   - images: Optional list of base64-encoded images (for multimodal models).
-    ///   - format: The format to return a response in. Currently, the only accepted value is "json".
+    ///   - images: Optional list of image data (for multimodal models).
+    ///   - format: Optional format specification. Can be either a string ("json") or a JSON schema to constrain the model's output.
     ///   - options: Additional model parameters as specified in the Modelfile documentation.
     ///   - system: System message to override what is defined in the Modelfile.
     ///   - template: The prompt template to use (overrides what is defined in the Modelfile).
     ///   - context: The context parameter returned from a previous request to keep a short conversational memory.
-    ///   - raw: If true, no formatting will be applied to the prompt.
-    ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
+    ///   - raw: If true, no formatting will be applied to the prompt. The server gives an error if you also set `system`, `template`, or `context`.
+    ///   - think: Whether the model thinks before it responds, or a level of thinking. Requires thinking support from the model. Defaults to `nil`, which uses the default of the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: An async throwing stream of `GenerateResponse` objects containing generated text chunks and additional information.
     ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
@@ -623,75 +764,20 @@ extension Client {
         template: String? = nil,
         context: [Int]? = nil,
         raw: Bool = false,
-        think: Bool? = nil,
+        think: Think? = nil,
         keepAlive: KeepAlive = .default
     ) -> ResponseStream<GenerateResponse> {
-        fetchStream(
-            .post, "/api/generate",
-            params: self.createGenerateParams(
-                model: model,
-                prompt: prompt,
-                images: images,
-                format: format,
-                options: options,
-                system: system,
-                template: template,
-                context: context,
-                raw: raw,
-                think: think,
-                keepAlive: keepAlive,
-                stream: true
-            )
-        ) { $0.done }
-    }
-
-    private func createGenerateParams(
-        model: Model.ID,
-        prompt: String,
-        images: [Data]?,
-        format: Value?,
-        options: [String: Value]?,
-        system: String?,
-        template: String?,
-        context: [Int]?,
-        raw: Bool,
-        think: Bool?,
-        keepAlive: KeepAlive,
-        stream: Bool
-    ) -> Value.Object {
-        var params: Value.Object = [
-            "model": .string(model.rawValue),
-            "prompt": .string(prompt),
-            "stream": .bool(stream),
-            "raw": .bool(raw),
-        ]
-
-        if let images = images {
-            params["images"] = .array(images.map { .string($0.base64EncodedString()) })
-        }
-        if let format = format {
-            params["format"] = format
-        }
-        if let options = options {
-            params["options"] = .object(Value.Object(options))
-        }
-        if let system = system {
-            params["system"] = .string(system)
-        }
-        if let template = template {
-            params["template"] = .string(template)
-        }
-        if let context = context {
-            params["context"] = .array(context.map { .int($0) })
-        }
-        if let think = think {
-            params["think"] = .bool(think)
-        }
-        if let keepAliveValue = keepAlive.value {
-            params["keep_alive"] = keepAliveValue
-        }
-
-        return params
+        var request = GenerateRequest(model: model, prompt: prompt)
+        request.images = images
+        request.format = format
+        request.options = options
+        request.system = system
+        request.template = template
+        request.context = context
+        request.raw = raw
+        request.think = think
+        request.keepAlive = keepAlive
+        return generateStream(request)
     }
 }
 
@@ -714,7 +800,7 @@ extension Client {
         public var done: Bool
         /// The reason that the chat is complete, if reported by the server.
         public var doneReason: DoneReason?
-        /// The log probabilities of the generated tokens.
+        /// The log probabilities of the generated tokens, if the request asks for them.
         public var logprobs: [Logprob]?
 
         /// The total duration of the chat.
@@ -790,16 +876,140 @@ extension Client {
         }
     }
 
+    /// A request for the next message in a chat.
+    ///
+    /// ```swift
+    /// var request = Client.ChatRequest(model: "llama3.2", messages: [.user("Why is the sky blue?")])
+    /// request.logprobs = true
+    /// let response = try await client.chat(request)
+    /// ```
+    public struct ChatRequest: Sendable {
+        /// The name of the model to use for the chat.
+        public var model: Model.ID
+
+        /// The messages of the chat, used to keep a chat memory.
+        ///
+        /// If there are no messages, the server loads the model and generates nothing.
+        public var messages: [Chat.Message]
+
+        /// Additional model parameters, such as `temperature`.
+        public var options: [String: Value]?
+
+        /// The format of the response: `"json"`, or a JSON schema for the response.
+        public var format: Value?
+
+        /// The tools that the model can ask you to call.
+        public var tools: [any ToolProtocol]?
+
+        /// Whether the model thinks before it responds, or a level of thinking.
+        ///
+        /// If the value is `nil`, the server uses the default of the model.
+        public var think: Think?
+
+        /// How long the model stays in memory after the request.
+        public var keepAlive: KeepAlive = .default
+
+        /// Whether the server removes the oldest messages of a chat that is longer than the context length.
+        ///
+        /// If the value is `false`, the server can give an error for such a chat.
+        /// If the value is `nil`, the server uses its default, which is `true`.
+        ///
+        /// The value has no effect for a model in the safetensors format.
+        /// For such a model, the server gives an error for a chat that is too long.
+        public var truncate: Bool?
+
+        /// Whether the server removes the start of the context when the response fills it.
+        ///
+        /// If the value is `false`, the response stops with the reason ``DoneReason/length``,
+        /// and the server gives an error for a prompt that fills the context.
+        /// If the value is `nil`, the server uses the default of the model.
+        /// Some models, such as the ones with vision, cannot do this.
+        public var shift: Bool?
+
+        /// Whether the response includes the log probability of each generated token.
+        public var logprobs = false
+
+        /// The number of the most probable tokens to include for each position, from 0 to 20.
+        ///
+        /// The server uses this value only if ``logprobs`` is `true`.
+        public var topLogprobs: Int?
+
+        /// Creates a request.
+        ///
+        /// Set the other properties after you create the request.
+        ///
+        /// - Parameters:
+        ///   - model: The name of the model to use for the chat.
+        ///   - messages: The messages of the chat, used to keep a chat memory.
+        public init(model: Model.ID, messages: [Chat.Message]) {
+            self.model = model
+            self.messages = messages
+        }
+
+        fileprivate func params(stream: Bool) throws -> Value.Object {
+            var params: Value.Object = [
+                "model": .string(model.rawValue),
+                "messages": .array(messages.map(\.value)),
+                "stream": .bool(stream),
+            ]
+            params["options"] = options.map { .object(Value.Object($0)) }
+            params["format"] = format
+            params["tools"] = try tools.map { .array(try $0.map(Self.schema)) }
+            params["think"] = think?.requestValue
+            params["keep_alive"] = keepAlive.value
+            params["truncate"] = truncate.map { .bool($0) }
+            params["shift"] = shift.map { .bool($0) }
+            params["logprobs"] = logprobs ? true : nil
+            params["top_logprobs"] = topLogprobs.map { .int($0) }
+            return params
+        }
+
+        private static func schema(of tool: any ToolProtocol) throws -> Value {
+            do {
+                return try Value(tool.schema)
+            } catch {
+                var requestError = Error(
+                    .invalidRequest, message: "The client cannot encode the schema of a tool: \(error)")
+                requestError.underlyingError = error
+                throw requestError
+            }
+        }
+    }
+
+    /// Generates the next message in a chat.
+    ///
+    /// - Parameter request: The request.
+    /// - Returns: A `ChatResponse` containing the generated message and additional information.
+    /// - Throws: An error if the request fails or the response cannot be decoded.
+    public func chat(_ request: ChatRequest) async throws -> ChatResponse {
+        try await fetch(.post, "/api/chat", params: try request.params(stream: false))
+    }
+
+    /// Generates a streaming chat response.
+    ///
+    /// - Parameter request: The request.
+    /// - Returns: An async throwing stream of `ChatResponse` objects containing generated message chunks and additional information.
+    ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
+    ///
+    /// - Note: The request starts immediately.
+    ///   If you leave the loop before the last object, the client closes the connection, and the server stops.
+    public func chatStream(
+        _ request: ChatRequest
+    ) -> ResponseStream<ChatResponse> {
+        fetchStream(.post, "/api/chat", params: try request.params(stream: true)) { $0.done }
+    }
+
     /// Generates the next message in a chat with a provided model.
+    ///
+    /// For more controls, use ``chat(_:)``.
     ///
     /// - Parameters:
     ///   - model: The name of the model to use for the chat.
     ///   - messages: The messages of the chat, used to keep a chat memory.
     ///   - options: Additional model parameters as specified in the Modelfile documentation.
-    ///   - template: The prompt template to use (overrides what is defined in the Modelfile).
     ///   - format: Optional format specification. Can be either a string ("json") or a JSON schema to constrain the model's output.
     ///   - tools: Optional array of tools that can be called by the model.
-    ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
+    ///   - think: Whether the model thinks before it responds, or a level of thinking. Requires thinking support from the model. Defaults to `nil`, which uses the default of the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: A `ChatResponse` containing the generated message and additional information.
     /// - Throws: An error if the request fails or the response cannot be decoded.
@@ -807,36 +1017,31 @@ extension Client {
         model: Model.ID,
         messages: [Chat.Message],
         options: [String: Value]? = nil,
-        template: String? = nil,
         format: Value? = nil,
         tools: [any ToolProtocol]? = nil,
-        think: Bool? = nil,
+        think: Think? = nil,
         keepAlive: KeepAlive = .default
     ) async throws -> ChatResponse {
-        let params = try createChatParams(
-            model: model,
-            messages: messages,
-            options: options,
-            template: template,
-            format: format,
-            tools: tools,
-            think: think,
-            keepAlive: keepAlive,
-            stream: false
-        )
-        return try await fetch(.post, "/api/chat", params: params)
+        var request = ChatRequest(model: model, messages: messages)
+        request.options = options
+        request.format = format
+        request.tools = tools
+        request.think = think
+        request.keepAlive = keepAlive
+        return try await chat(request)
     }
 
     /// Generates a streaming chat response with a provided model.
+    ///
+    /// For more controls, use ``chatStream(_:)``.
     ///
     /// - Parameters:
     ///   - model: The name of the model to use for the chat.
     ///   - messages: The messages of the chat, used to keep a chat memory.
     ///   - options: Additional model parameters as specified in the Modelfile documentation.
-    ///   - template: The prompt template to use (overrides what is defined in the Modelfile).
     ///   - format: Optional format specification. Can be either a string ("json") or a JSON schema to constrain the model's output.
     ///   - tools: Optional array of tools that can be called by the model.
-    ///   - think: If true, the model will think about the response before responding. Requires thinking support from the model.
+    ///   - think: Whether the model thinks before it responds, or a level of thinking. Requires thinking support from the model. Defaults to `nil`, which uses the default of the model.
     ///   - keepAlive: Controls how long the model will stay loaded into memory following the request. Defaults to `.default` which uses the server's default (typically 5 minutes).
     /// - Returns: An async throwing stream of `ChatResponse` objects containing generated message chunks and additional information.
     ///   The stream throws an error if the request fails, a response cannot be decoded, or your task is cancelled.
@@ -847,81 +1052,18 @@ extension Client {
         model: Model.ID,
         messages: [Chat.Message],
         options: [String: Value]? = nil,
-        template: String? = nil,
         format: Value? = nil,
         tools: [any ToolProtocol]? = nil,
-        think: Bool? = nil,
+        think: Think? = nil,
         keepAlive: KeepAlive = .default
     ) -> ResponseStream<ChatResponse> {
-        fetchStream(
-            .post, "/api/chat",
-            params: try self.createChatParams(
-                model: model,
-                messages: messages,
-                options: options,
-                template: template,
-                format: format,
-                tools: tools,
-                think: think,
-                keepAlive: keepAlive,
-                stream: true
-            )
-        ) { $0.done }
-    }
-
-    private func createChatParams(
-        model: Model.ID,
-        messages: [Chat.Message],
-        options: [String: Value]?,
-        template: String?,
-        format: Value?,
-        tools: [any ToolProtocol]?,
-        think: Bool?,
-        keepAlive: KeepAlive,
-        stream: Bool
-    ) throws -> Value.Object {
-        var params: Value.Object = [
-            "model": .string(model.rawValue),
-            "messages": .array(messages.map(\.value)),
-            "stream": .bool(stream),
-        ]
-
-        if let options {
-            params["options"] = .object(Value.Object(options))
-        }
-
-        if let template {
-            params["template"] = .string(template)
-        }
-
-        if let format {
-            params["format"] = format
-        }
-
-        if let tools {
-            params["tools"] = .array(try tools.map(Self.schema))
-        }
-
-        if let think = think {
-            params["think"] = .bool(think)
-        }
-
-        if let keepAliveValue = keepAlive.value {
-            params["keep_alive"] = keepAliveValue
-        }
-
-        return params
-    }
-
-    private static func schema(of tool: any ToolProtocol) throws -> Value {
-        do {
-            return try Value(tool.schema)
-        } catch {
-            var requestError = Error(
-                .invalidRequest, message: "The client cannot encode the schema of a tool: \(error)")
-            requestError.underlyingError = error
-            throw requestError
-        }
+        var request = ChatRequest(model: model, messages: messages)
+        request.options = options
+        request.format = format
+        request.tools = tools
+        request.think = think
+        request.keepAlive = keepAlive
+        return chatStream(request)
     }
 }
 
@@ -962,7 +1104,135 @@ extension Client {
         }
     }
 
+    /// A request for embeddings.
+    ///
+    /// ```swift
+    /// var request = Client.EmbedRequest(model: "embeddinggemma", inputs: ["First", "Second"])
+    /// request.dimensions = 256
+    /// let response = try await client.embed(request)
+    /// ```
+    public struct EmbedRequest: Hashable, Sendable {
+        /// One item to generate a vector for: text, an image, audio, or a combination of them.
+        ///
+        /// Most models accept only text. You can write a text input as a string literal.
+        /// The server gives an error for an item with no content, so each initializer requires one.
+        public struct Input: Hashable, Sendable, ExpressibleByStringInterpolation {
+            /// The text of the item.
+            public let text: String?
+
+            /// The data of an image.
+            public let image: Data?
+
+            /// The data of an audio clip.
+            public let audio: Data?
+
+            /// Creates an input from text, which can have an image and audio.
+            ///
+            /// - Parameters:
+            ///   - text: The text of the item.
+            ///   - image: The data of an image.
+            ///   - audio: The data of an audio clip.
+            public init(text: String, image: Data? = nil, audio: Data? = nil) {
+                self.text = text
+                self.image = image
+                self.audio = audio
+            }
+
+            /// Creates an input from an image, which can have audio.
+            ///
+            /// - Parameters:
+            ///   - image: The data of an image.
+            ///   - audio: The data of an audio clip.
+            public init(image: Data, audio: Data? = nil) {
+                self.text = nil
+                self.image = image
+                self.audio = audio
+            }
+
+            /// Creates an input from audio.
+            ///
+            /// - Parameter audio: The data of an audio clip.
+            public init(audio: Data) {
+                self.text = nil
+                self.image = nil
+                self.audio = audio
+            }
+
+            public init(stringLiteral value: String) {
+                self.init(text: value)
+            }
+
+            fileprivate var value: Value {
+                if let text, image == nil, audio == nil {
+                    return .string(text)
+                }
+                var object: Value.Object = [:]
+                object["text"] = text.map { .string($0) }
+                object["image"] = image.map { .string($0.base64EncodedString()) }
+                object["audio"] = audio.map { .string($0.base64EncodedString()) }
+                return .object(object)
+            }
+        }
+
+        /// The name of the model to use for generating embeddings.
+        public var model: Model.ID
+
+        /// The items to generate vectors for.
+        ///
+        /// If there are no items, the server loads the model and generates nothing.
+        public var inputs: [Input]
+
+        /// Whether the server removes the end of a text that is longer than the context length.
+        ///
+        /// If the value is `false`, the server gives an error for such a text.
+        public var truncate = true
+
+        /// The length of each vector, or `nil` for the length that the model generates.
+        public var dimensions: Int?
+
+        /// Additional model parameters, such as `num_ctx`.
+        public var options: [String: Value]?
+
+        /// How long the model stays in memory after the request.
+        public var keepAlive: KeepAlive = .default
+
+        /// Creates a request.
+        ///
+        /// Set the other properties after you create the request.
+        ///
+        /// - Parameters:
+        ///   - model: The name of the model to use for generating embeddings.
+        ///   - inputs: The items to generate vectors for.
+        public init(model: Model.ID, inputs: [Input]) {
+            self.model = model
+            self.inputs = inputs
+        }
+
+        fileprivate var params: Value.Object {
+            var params: Value.Object = [
+                "model": .string(model.rawValue),
+                "input": .array(inputs.map(\.value)),
+                "truncate": .bool(truncate),
+            ]
+            params["dimensions"] = dimensions.map { .int($0) }
+            params["options"] = options.map { .object(Value.Object($0)) }
+            params["keep_alive"] = keepAlive.value
+            return params
+        }
+    }
+
+    /// Generates embeddings.
+    ///
+    /// - Parameter request: The request.
+    /// - Returns: An `EmbedResponse` containing one vector for each input, and additional information.
+    /// - Throws: An error if the request fails or the response cannot be decoded.
+    public func embed(_ request: EmbedRequest) async throws -> EmbedResponse {
+        try await fetch(.post, "/api/embed", params: request.params)
+    }
+
     /// Generates embeddings from a model for the given input.
+    ///
+    /// For more controls, use ``embed(_:)``.
     ///
     /// - Parameters:
     ///   - model: The name of the model to use for generating embeddings.
@@ -976,26 +1246,17 @@ extension Client {
         input: String,
         truncate: Bool = true,
         options: [String: Value]? = nil
-    )
-        async throws -> EmbedResponse
-    {
-        var params: Value.Object = [
-            "model": .string(model.rawValue),
-            "input": .string(input),
-            "truncate": .bool(truncate),
-        ]
-
-        if let options = options {
-            params["options"] = .object(Value.Object(options))
-        }
-
-        return try await fetch(.post, "/api/embed", params: params)
+    ) async throws -> EmbedResponse {
+        // An empty string loads the model and generates nothing.
+        try await embed(
+            model: model, inputs: input.isEmpty ? [] : [input], truncate: truncate, options: options)
     }
 
     /// Generates embeddings from a model for multiple input texts.
     ///
     /// This method supports batch processing of multiple texts in a single API call,
     /// which is more efficient than making multiple individual calls.
+    /// For more controls, use ``embed(_:)``.
     ///
     /// - Parameters:
     ///   - model: The name of the model to use for generating embeddings.
@@ -1009,20 +1270,11 @@ extension Client {
         inputs: [String],
         truncate: Bool = true,
         options: [String: Value]? = nil
-    )
-        async throws -> EmbedResponse
-    {
-        var params: Value.Object = [
-            "model": .string(model.rawValue),
-            "input": .array(inputs.map { .string($0) }),
-            "truncate": .bool(truncate),
-        ]
-
-        if let options = options {
-            params["options"] = .object(Value.Object(options))
-        }
-
-        return try await fetch(.post, "/api/embed", params: params)
+    ) async throws -> EmbedResponse {
+        var request = EmbedRequest(model: model, inputs: inputs.map { EmbedRequest.Input(text: $0) })
+        request.truncate = truncate
+        request.options = options
+        return try await embed(request)
     }
 }
 
@@ -1095,6 +1347,67 @@ extension Client {
         }
     }
 
+    /// A request for answers to questions about a state.
+    public struct SystemOneRequest: Hashable, Sendable {
+        /// The name of a model trained for System One, such as `nimble`.
+        public var model: Model.ID
+
+        /// The state that every question is about.
+        public var state: SystemOne.Content
+
+        /// The named questions about the state, in the order that the model reads them.
+        public var questions: OrderedObject<SystemOne.Question>
+
+        /// The images shared by all questions, in request order.
+        ///
+        /// Images require a model with vision, such as Clef.
+        public var images: [Data]?
+
+        /// How long the model stays in memory after the request.
+        public var keepAlive: KeepAlive = .default
+
+        /// Creates a request.
+        ///
+        /// Set the other properties after you create the request.
+        ///
+        /// - Parameters:
+        ///   - model: The name of a model trained for System One, such as `nimble`.
+        ///   - state: The state that every question is about.
+        ///   - questions: The named questions about the state.
+        public init(
+            model: Model.ID,
+            state: SystemOne.Content,
+            questions: OrderedObject<SystemOne.Question>
+        ) {
+            self.model = model
+            self.state = state
+            self.questions = questions
+        }
+
+        fileprivate var params: Value.Object {
+            var params: Value.Object = [
+                "model": .string(model.rawValue),
+                "state": state.value,
+                "questions": .object(Value.Object(questions.map { ($0.key, $0.value.value) })),
+            ]
+            params["images"] = images.map(Value.images)
+            params["keep_alive"] = keepAlive.value
+            return params
+        }
+    }
+
+    /// Answers choice, yes/no, and scoring questions about a state with a System One model.
+    ///
+    /// System One requires Ollama v0.35.0 or later,
+    /// or v0.40.5 or later for cloud models.
+    ///
+    /// - Parameter request: The request.
+    /// - Returns: A `SystemOneResponse` containing the answers and token usage.
+    /// - Throws: An error if the request fails or the response cannot be decoded.
+    public func systemOne(_ request: SystemOneRequest) async throws -> SystemOneResponse {
+        try await fetch(.post, "/v1/systemone", params: request.params)
+    }
+
     /// Answers choice, yes/no, and scoring questions about a state with a System One model.
     ///
     /// System One requires Ollama v0.35.0 or later,
@@ -1119,21 +1432,10 @@ extension Client {
         images: [Data]? = nil,
         keepAlive: KeepAlive = .default
     ) async throws -> SystemOneResponse {
-        var params: Value.Object = [
-            "model": .string(model.rawValue),
-            "state": state.value,
-            "questions": .object(Value.Object(questions.map { ($0.key, $0.value.value) })),
-        ]
-
-        if let images {
-            params["images"] = .array(images.map { .string($0.base64EncodedString()) })
-        }
-
-        if let keepAliveValue = keepAlive.value {
-            params["keep_alive"] = keepAliveValue
-        }
-
-        return try await fetch(.post, "/v1/systemone", params: params)
+        var request = SystemOneRequest(model: model, state: state, questions: questions)
+        request.images = images
+        request.keepAlive = keepAlive
+        return try await systemOne(request)
     }
 }
 
@@ -1625,11 +1927,15 @@ extension Client {
         /// Information about the projector of a multimodal model, if any.
         public var projectorInfo: [String: Value]?
 
-        /// The tensors of the model.
+        /// The tensors of the model, if the request asks for all information.
         public var tensors: [Tensor]?
 
         /// Model capabilities (e.g., `"completion"`, `"vision"`).
         public var capabilities: Set<Model.Capability>
+
+        /// The values that the model accepts for `think`,
+        /// or `nil` if the server does not know them.
+        public var thinking: Model.Thinking?
 
         /// The voices of a speech model, if any.
         public var voices: [String]?
@@ -1665,6 +1971,7 @@ extension Client {
             case projectorInfo = "projector_info"
             case tensors
             case capabilities
+            case thinking
             case voices
             case remoteModel = "remote_model"
             case remoteHost = "remote_host"
@@ -1729,6 +2036,7 @@ extension Client {
             projectorInfo = try container.decodeIfPresent(
                 [String: Value].self, forKey: .projectorInfo)
             tensors = try container.decodeIfPresent([Tensor].self, forKey: .tensors)
+            thinking = try container.decodeIfPresent(Model.Thinking.self, forKey: .thinking)
             voices = try container.decodeIfPresent([String].self, forKey: .voices)
             remoteModel = try container.decodeIfPresent(String.self, forKey: .remoteModel)
             remoteHost = try container.decodeIfPresent(String.self, forKey: .remoteHost)
@@ -1739,17 +2047,46 @@ extension Client {
         }
     }
 
+    /// A request for information about a model.
+    public struct ShowModelRequest: Hashable, Sendable {
+        /// The identifier of the model to show information for.
+        public var model: Model.ID
+
+        /// Whether the response includes the tensors and the complete tokenizer data.
+        public var verbose = false
+
+        /// Creates a request.
+        ///
+        /// Set the other properties after you create the request.
+        ///
+        /// - Parameter model: The identifier of the model to show information for.
+        public init(model: Model.ID) {
+            self.model = model
+        }
+
+        fileprivate var params: Value.Object {
+            var params: Value.Object = ["model": .string(model.rawValue)]
+            params["verbose"] = verbose ? true : nil
+            return params
+        }
+    }
+
+    /// Shows information about a model.
+    ///
+    /// - Parameter request: The request.
+    /// - Returns: A `ShowModelResponse` containing details about the model.
+    /// - Throws: An error if the request fails or the response cannot be decoded.
+    public func showModel(_ request: ShowModelRequest) async throws -> ShowModelResponse {
+        try await fetch(.post, "/api/show", params: request.params)
+    }
+
     /// Shows information about a model.
     ///
     /// - Parameter id: The identifier of the model to show information for.
     /// - Returns: A `ShowModelResponse` containing details about the model.
     /// - Throws: An error if the request fails or the response cannot be decoded.
     public func showModel(_ id: Model.ID) async throws -> ShowModelResponse {
-        let params: Value.Object = [
-            "model": .string(id.rawValue)
-        ]
-
-        return try await fetch(.post, "/api/show", params: params)
+        try await showModel(ShowModelRequest(model: id))
     }
 }
 

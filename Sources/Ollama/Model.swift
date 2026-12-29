@@ -218,6 +218,27 @@ public enum Model {
         }
     }
 
+    /// The values that a model accepts for `think`.
+    public struct Thinking: Hashable, Codable, Sendable {
+        /// The values that the model accepts, such as `true`, `false`, or `"high"`.
+        ///
+        /// A model that cannot think has only the value `false`.
+        public var values: [Think]
+
+        /// The value that the server uses if a request has none.
+        public var `default`: Think
+
+        /// Creates a thinking object.
+        ///
+        /// - Parameters:
+        ///   - values: The values that the model accepts.
+        ///   - default: The value that the server uses if a request has none.
+        public init(values: [Think], default: Think) {
+            self.values = values
+            self.default = `default`
+        }
+    }
+
     /// Represents a capability that a model may support.
     public struct Capability: Hashable, Comparable, RawRepresentable, Sendable, Codable,
         ExpressibleByStringLiteral, CustomStringConvertible

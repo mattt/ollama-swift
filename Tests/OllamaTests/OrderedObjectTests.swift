@@ -101,10 +101,10 @@ struct OrderedObjectTests {
 
         // The order of nested objects also has an effect.
         #expect(Value.object(["a": ["z": 1, "b": 2]]) != ["a": ["b": 2, "z": 1]])
-        let questions: [SystemOne.Question] = [["z": "Z", "a": "A"], ["a": "A", "z": "Z"]].map {
-            .choice(instructions: "i", criteria: $0)
+        let requests: [Client.SystemOneRequest] = [["z": "Z", "a": "A"], ["a": "A", "z": "Z"]].map {
+            .init(model: "m", state: "s", questions: ["q": .choice(instructions: "i", criteria: $0)])
         }
-        #expect(Set(questions).count == 2)
+        #expect(Set(requests).count == 2)
     }
 
     @Test("The hash of an equal object does not depend on how a program created it")

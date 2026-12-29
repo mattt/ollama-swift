@@ -189,7 +189,7 @@ extension Chat.Message {
             "role": .string(role.rawValue),
             "content": .string(content),
         ]
-        object["images"] = images.map { .array($0.map { .string($0.base64EncodedString()) }) }
+        object["images"] = images.map(Value.images)
         object["tool_calls"] = toolCalls.map { .array($0.map(\.value)) }
         object["thinking"] = thinking.map { .string($0) }
         object["tool_name"] = toolName.map { .string($0) }

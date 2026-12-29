@@ -162,6 +162,32 @@ the stream throws a `Client.Error` with the code `.incompleteStream`.
 If the connection fails, the stream throws a `URLError`.
 If you cancel the task that reads the stream, the stream throws a `CancellationError`.
 
+#### Setting more options
+
+The function `generate(model:prompt:)` has parameters for common options.
+To use all options, create a request:
+
+```swift
+var request = Client.GenerateRequest(
+    model: "qwen2.5-coder",
+    prompt: "func add(_ a: Int, _ b: Int) -> Int {"
+)
+request.suffix = "}"  // The model writes the text between the prompt and the suffix
+request.options = ["temperature": 0]
+request.logprobs = true
+request.topLogprobs = 3
+
+let response = try await client.generate(request)
+print(response.response)
+
+for token in response.logprobs ?? [] {
+    print("\(token.token): \(exp(token.logprob).formatted(.percent))")
+}
+```
+
+Chats, embeddings, and other functions also have a request type,
+such as `Client.ChatRequest`.
+
 ### Chatting with a model
 
 Generate a chat completion:
@@ -345,14 +371,31 @@ print("Thinking: \(response.message.thinking ?? "None")")
 print("Response: \(response.message.content)")
 ```
 
-> [!TIP]
-> You can check which models support thinking by examining their capabilities:
-> ```swift
-> let modelInfo = try await client.showModel("deepseek-r1:8b")
-> if modelInfo.capabilities.contains(.thinking) {
->     print("🧠 This model supports thinking!")
-> }
-> ```
+If you do not set `think`, the server uses the default of the model, which can be to think.
+Some models have levels of thinking:
+
+```swift
+let response = try await client.chat(
+    model: "gpt-oss:20b",
+    messages: [.user("How many letters \"r\" are in \"strawberry\"?")],
+    think: .high  // Or `.low` or `.medium`
+)
+print(response.message.content)
+```
+
+Other models can have other levels.
+For a level that has no constant, use a string, such as `think: "xhigh"`.
+You can check which models support thinking, and with which values:
+
+```swift
+let modelInfo = try await client.showModel("gpt-oss:20b")
+if modelInfo.capabilities.contains(.thinking) {
+    print("🧠 This model supports thinking!")
+}
+if let thinking = modelInfo.thinking {
+    print("Values: \(thinking.values), default: \(thinking.default)")
+}
+```
 
 ### Managing Model Memory with Keep-Alive
 
@@ -380,6 +423,7 @@ let lastResponse = try await client.generate(
 - **`.seconds(Int)`** - Keep loaded for the specified number of seconds
 - **`.minutes(Int)`** - Keep loaded for the specified number of minutes
 - **`.hours(Int)`** - Keep loaded for the specified number of hours
+- **`.duration(Duration)`** - Keep loaded for the specified duration
 - **`.forever`** - Keep loaded indefinitely
 
 > [!NOTE]
@@ -611,14 +655,14 @@ do {
         ]
     )
 
-    if case .choice(let choice, _, let confidence) = response.answers["label"] {
-        print("Label: \(choice) (confidence: \(confidence))")
+    if let label = response.answers["label"]?.choice {
+        print("Label: \(label.option) (confidence: \(label.confidence))")
     }
-    if case .noul(let probability) = response.answers["refund"] {
-        print("Probability of a refund request: \(probability)")
+    if let refund = response.answers["refund"]?.noul {
+        print("Probability of a refund request: \(refund.probability)")
     }
-    if case .score(let score, _, _, _) = response.answers["urgency"] {
-        print("Urgency: \(score) / 2")
+    if let urgency = response.answers["urgency"]?.score {
+        print("Urgency: \(urgency.value) / 2")
     }
 } catch {
     print("Error: \(error)")
@@ -946,6 +990,24 @@ let isTokyo = call.function.arguments.dictionary == ["city": "Tokyo", "unit": "c
 This comparison ignores the order of one object.
 For an object in this object, compare the `dictionary` of that object also.
 
+### Thinking has levels
+
+The parameter `think` has the type `Think`, because some models have levels of thinking.
+`true` and `false` compile without a change.
+Convert a Boolean in a variable:
+
+```swift
+// Before
+let response = try await client.chat(
+    model: "deepseek-r1:8b", messages: messages, think: showsThinking)
+
+// After
+let response = try await client.chat(
+    model: "deepseek-r1:8b", messages: messages, think: Think(showsThinking))
+```
+
+For an optional Boolean, use `showsThinking.map { Think($0) }`.
+
 ### Roles are open
 
 `Chat.Message.Role` is a structure, because Ollama can add roles.
@@ -966,6 +1028,68 @@ case .user: print("You")
 case .assistant: print("Model")
 default: break
 }
+```
+
+### Chats have no `template`
+
+The server ignores a template for `/api/chat`,
+so `chat` and `chatStream` do not have the parameter `template`.
+To use your own template, call `generate`.
+
+```swift
+// Before
+let response = try await client.chat(
+    model: "llama3.2", messages: messages, template: "{{ .Prompt }}")
+
+// After
+let response = try await client.chat(model: "llama3.2", messages: messages)
+```
+
+### System One questions and answers are structures
+
+Ollama can add types of questions, and it can add values to an answer.
+You create a question as before, such as `.noul(instructions:)`.
+To read one, use its properties `type`, `choiceCriteria`, `noulCriteria`, and `scoreCriteria`.
+Read an answer from the property for its type:
+
+```swift
+// Before
+if case .choice(let choice, _, let confidence) = response.answers["label"] {
+    print("Label: \(choice) (confidence: \(confidence))")
+}
+if case .noul(let probability) = response.answers["refund"] {
+    print("Probability of a refund request: \(probability)")
+}
+if case .score(let score, _, _, _) = response.answers["urgency"] {
+    print("Urgency: \(score) / 2")
+}
+
+// After
+if let label = response.answers["label"]?.choice {
+    print("Label: \(label.option) (confidence: \(label.confidence))")
+}
+if let refund = response.answers["refund"]?.noul {
+    print("Probability of a refund request: \(refund.probability)")
+}
+if let urgency = response.answers["urgency"]?.score {
+    print("Urgency: \(urgency.value) / 2")
+}
+```
+
+### `KeepAlive` uses `Duration`
+
+The type `KeepAlive.Duration` is gone, and the case `.duration` has a `Duration` value.
+`.seconds`, `.minutes`, and `.hours` compile without a change,
+but `.seconds(60)` and `.minutes(1)` are now equal.
+They are thus the same element of a `Set` and the same key of a `Dictionary`,
+and a dictionary literal that contains both stops the program.
+
+```swift
+// Before
+let keepAlive = KeepAlive.duration(.minutes(10))
+
+// After
+let keepAlive = KeepAlive.duration(.seconds(600))
 ```
 
 ### The client does not use the main actor
@@ -1041,7 +1165,7 @@ let model = Client.ListModelsResponse.Model(
 
 Some functions and initializers have more parameters or overloads.
 A reference to one of them,
-such as `Client.init(session:host:userAgent:)` or `Chat.Message.tool`,
+such as `Client.init(session:host:userAgent:)`, `client.chat`, or `Chat.Message.tool`,
 can stop compiling or have a different type, also if the reference has its labels.
 Use a closure instead:
 
@@ -1143,6 +1267,18 @@ The compiler does not find these changes:
   and `Chat.Message.Role` and `Model.Capability` are `CustomStringConvertible`.
   If you added one of these conformances, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.
+
+### Source compatibility in version 2
+
+Later 2.x releases can add these without a new major version:
+
+- Optional properties of requests and responses.
+- Constants of `Chat.Message.Role`, `Model.Capability`, `Client.Error.Code`, `Client.DoneReason`,
+  and `Think`, and types of System One answers.
+- Functions, and overloads of functions.
+
+To keep your code compatible, include a default case when you switch over these types,
+and call functions instead of storing references to them, such as `client.embed(model:input:truncate:options:)`.
 
 ## License
 

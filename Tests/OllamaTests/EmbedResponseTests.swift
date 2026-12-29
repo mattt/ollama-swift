@@ -32,8 +32,8 @@ struct EmbedResponseTests {
         let response = try JSONDecoder().decode(Client.EmbedResponse.self, from: Data(json.utf8))
 
         #expect(response.embeddings.rawValue == [[0.5, -0.5]])
-        #expect(response.totalDuration == 14_143_917)
-        #expect(response.loadDuration == 1_019_500)
+        #expect(response.totalDuration == .nanoseconds(14_143_917))
+        #expect(response.loadDuration == .nanoseconds(1_019_500))
         #expect(response.promptEvalCount == 8)
     }
 }

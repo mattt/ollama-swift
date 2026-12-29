@@ -186,7 +186,6 @@ public final class Client: Sendable {
     ) throws -> T {
         do {
             let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601WithFractionalSeconds
             decoder.userInfo[JSONKeyOrder.userInfoKey] = JSONKeyOrder(data)
             return try decoder.decode(type, from: data)
         } catch {
@@ -348,32 +347,152 @@ public final class Client: Sendable {
     }
 }
 
+// MARK: - Generated Tokens
+
+extension Client {
+    /// The reason that a model stopped.
+    ///
+    /// A cloud model can give a reason that has no constant.
+    public struct DoneReason: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+        public let rawValue: String
+
+        public init(rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        public var description: String { rawValue }
+
+        /// The model completed its response.
+        public static let stop = DoneReason(rawValue: "stop")
+
+        /// The response has the maximum number of tokens.
+        public static let length = DoneReason(rawValue: "length")
+
+        /// The request loaded the model, because it had no prompt or messages.
+        public static let load = DoneReason(rawValue: "load")
+
+        /// The request unloaded the model.
+        public static let unload = DoneReason(rawValue: "unload")
+    }
+
+    /// The log probability of a generated token.
+    public struct Logprob: Hashable, Codable, Sendable {
+        /// A token that the model could generate at the same position.
+        public struct Candidate: Hashable, Codable, Sendable {
+            /// The text of the token.
+            public var token: String
+
+            /// The natural logarithm of the probability of the token.
+            public var logprob: Double
+
+            /// The UTF-8 bytes of the token.
+            ///
+            /// A token can be a part of a character, so its text can be incomplete.
+            public var bytes: [UInt8]?
+
+            /// Creates a candidate.
+            ///
+            /// - Parameters:
+            ///   - token: The text of the token.
+            ///   - logprob: The natural logarithm of the probability of the token.
+            public init(token: String, logprob: Double) {
+                self.token = token
+                self.logprob = logprob
+            }
+        }
+
+        /// The text of the token.
+        public var token: String
+
+        /// The natural logarithm of the probability of the token.
+        public var logprob: Double
+
+        /// The UTF-8 bytes of the token.
+        ///
+        /// A token can be a part of a character, so its text can be incomplete.
+        public var bytes: [UInt8]?
+
+        /// The most probable tokens at this position.
+        public var topLogprobs: [Candidate]?
+
+        private enum CodingKeys: String, CodingKey {
+            case token
+            case logprob
+            case bytes
+            case topLogprobs = "top_logprobs"
+        }
+
+        /// Creates a log probability.
+        ///
+        /// - Parameters:
+        ///   - token: The text of the token.
+        ///   - logprob: The natural logarithm of the probability of the token.
+        public init(token: String, logprob: Double) {
+            self.token = token
+            self.logprob = logprob
+        }
+    }
+}
+
 // MARK: - Generate
 
 extension Client {
+    /// Represents a response to a prompt from the model.
     public struct GenerateResponse: Hashable, Codable, Sendable {
-        public let model: Model.ID
-        public let createdAt: Date
-        public let response: String
-        public let done: Bool
-        public let context: [Int]?
-        public let thinking: String?
-        public let totalDuration: TimeInterval?
-        public let loadDuration: TimeInterval?
-        public let promptEvalCount: Int?
-        /// The number of prompt tokens read from the cache, if reported by the server.
-        public let promptEvalCachedCount: Int?
-        public let promptEvalDuration: TimeInterval?
-        public let evalCount: Int?
-        public let evalDuration: TimeInterval?
+        /// The model used for generation.
+        public var model: Model.ID
+        /// The name of the model on the remote host, if another server runs the model.
+        public var remoteModel: String?
+        /// The URL of the host that runs the model, if another server runs it.
+        public var remoteHost: String?
+        /// The date and time the response was created.
+        public var createdAt: Date
+        /// The generated text, or the next part of it in a stream.
+        public var response: String
+        /// Whether the generation is complete.
+        public var done: Bool
+        /// The reason that the generation is complete, if reported by the server.
+        public var doneReason: DoneReason?
+        /// The context of the generation, for use in the next request.
+        ///
+        /// Ollama has deprecated the context. Use `chat` for a conversation.
+        public var context: [Int]?
+        /// The thinking process of the model.
+        public var thinking: String?
+        /// The functions that the model asks you to call.
+        ///
+        /// Only some models give these for a prompt. Use `chat` to provide tools.
+        public var toolCalls: [Chat.Message.ToolCall]?
+        /// The log probabilities of the generated tokens.
+        public var logprobs: [Logprob]?
 
-        enum CodingKeys: String, CodingKey {
+        /// The total duration of the generation.
+        public var totalDuration: Duration?
+        /// The time to load the model.
+        public var loadDuration: Duration?
+        /// The number of tokens in the prompt.
+        public var promptEvalCount: Int?
+        /// The number of prompt tokens read from the cache, if reported by the server.
+        public var promptEvalCachedCount: Int?
+        /// The time to evaluate the prompt.
+        public var promptEvalDuration: Duration?
+        /// The number of generated tokens.
+        public var evalCount: Int?
+        /// The time to generate the tokens.
+        public var evalDuration: Duration?
+
+        private enum CodingKeys: String, CodingKey {
             case model
+            case remoteModel = "remote_model"
+            case remoteHost = "remote_host"
             case createdAt = "created_at"
             case response
             case done
+            case doneReason = "done_reason"
             case context
             case thinking
+            case toolCalls = "tool_calls"
+            case logprobs
             case totalDuration = "total_duration"
             case loadDuration = "load_duration"
             case promptEvalCount = "prompt_eval_count"
@@ -384,6 +503,9 @@ extension Client {
         }
 
         /// Creates a generate response object.
+        ///
+        /// Set the other properties after you create the object.
+        ///
         /// - Parameters:
         ///   - model: The model used for generation.
         ///   - createdAt: The date and time the response was created.
@@ -397,7 +519,6 @@ extension Client {
         ///   - promptEvalDuration: The prompt evaluation duration of the generation.
         ///   - evalCount: The evaluation count of the generation.
         ///   - evalDuration: The evaluation duration of the generation.
-        ///   - promptEvalCachedCount: The number of prompt tokens read from the cache.
         public init(
             model: Model.ID,
             createdAt: Date,
@@ -405,13 +526,12 @@ extension Client {
             done: Bool,
             context: [Int]? = nil,
             thinking: String? = nil,
-            totalDuration: TimeInterval? = nil,
-            loadDuration: TimeInterval? = nil,
+            totalDuration: Duration? = nil,
+            loadDuration: Duration? = nil,
             promptEvalCount: Int? = nil,
-            promptEvalDuration: TimeInterval? = nil,
+            promptEvalDuration: Duration? = nil,
             evalCount: Int? = nil,
-            evalDuration: TimeInterval? = nil,
-            promptEvalCachedCount: Int? = nil
+            evalDuration: Duration? = nil
         ) {
             self.model = model
             self.createdAt = createdAt
@@ -425,7 +545,6 @@ extension Client {
             self.promptEvalDuration = promptEvalDuration
             self.evalCount = evalCount
             self.evalDuration = evalDuration
-            self.promptEvalCachedCount = promptEvalCachedCount
         }
     }
 
@@ -582,34 +701,46 @@ extension Client {
     /// Represents a chat response from the model.
     public struct ChatResponse: Hashable, Codable, Sendable {
         /// The model used for the chat.
-        public let model: Model.ID
+        public var model: Model.ID
+        /// The name of the model on the remote host, if another server runs the model.
+        public var remoteModel: String?
+        /// The URL of the host that runs the model, if another server runs it.
+        public var remoteHost: String?
         /// The date and time the response was created.
-        public let createdAt: Date
-        /// The message of the chat.
-        public let message: Chat.Message
+        public var createdAt: Date
+        /// The message of the chat, or the next part of it in a stream.
+        public var message: Chat.Message
         /// Whether the chat is complete.
-        public let done: Bool
+        public var done: Bool
+        /// The reason that the chat is complete, if reported by the server.
+        public var doneReason: DoneReason?
+        /// The log probabilities of the generated tokens.
+        public var logprobs: [Logprob]?
 
         /// The total duration of the chat.
-        public let totalDuration: TimeInterval?
-        /// The load duration of the chat.
-        public let loadDuration: TimeInterval?
-        /// The prompt evaluation count of the chat.
-        public let promptEvalCount: Int?
+        public var totalDuration: Duration?
+        /// The time to load the model.
+        public var loadDuration: Duration?
+        /// The number of tokens in the prompt.
+        public var promptEvalCount: Int?
         /// The number of prompt tokens read from the cache, if reported by the server.
-        public let promptEvalCachedCount: Int?
-        /// The prompt evaluation duration of the chat.
-        public let promptEvalDuration: TimeInterval?
-        /// The evaluation count of the chat.
-        public let evalCount: Int?
-        /// The evaluation duration of the chat.
-        public let evalDuration: TimeInterval?
+        public var promptEvalCachedCount: Int?
+        /// The time to evaluate the prompt.
+        public var promptEvalDuration: Duration?
+        /// The number of generated tokens.
+        public var evalCount: Int?
+        /// The time to generate the tokens.
+        public var evalDuration: Duration?
 
         private enum CodingKeys: String, CodingKey {
             case model
+            case remoteModel = "remote_model"
+            case remoteHost = "remote_host"
             case createdAt = "created_at"
             case message
             case done
+            case doneReason = "done_reason"
+            case logprobs
             case totalDuration = "total_duration"
             case loadDuration = "load_duration"
             case promptEvalCount = "prompt_eval_count"
@@ -620,30 +751,31 @@ extension Client {
         }
 
         /// Creates a chat response object.
+        ///
+        /// Set the other properties after you create the object.
+        ///
         /// - Parameters:
         ///   - model: The model used for the chat.
         ///   - createdAt: The date and time the response was created.
         ///   - message: The message of the chat.
         ///   - done: Whether the chat is complete.
         ///   - totalDuration: The total duration of the chat.
-        ///   - loadDuration: The load duration of the chat.
-        ///   - promptEvalCount: The prompt evaluation count of the chat.
-        ///   - promptEvalDuration: The prompt evaluation duration of the chat.
-        ///   - evalCount: The evaluation count of the chat.
-        ///   - evalDuration: The evaluation duration of the chat.
-        ///   - promptEvalCachedCount: The number of prompt tokens read from the cache.
+        ///   - loadDuration: The time to load the model.
+        ///   - promptEvalCount: The number of tokens in the prompt.
+        ///   - promptEvalDuration: The time to evaluate the prompt.
+        ///   - evalCount: The number of generated tokens.
+        ///   - evalDuration: The time to generate the tokens.
         public init(
             model: Model.ID,
             createdAt: Date,
             message: Chat.Message,
             done: Bool,
-            totalDuration: TimeInterval? = nil,
-            loadDuration: TimeInterval? = nil,
+            totalDuration: Duration? = nil,
+            loadDuration: Duration? = nil,
             promptEvalCount: Int? = nil,
-            promptEvalDuration: TimeInterval? = nil,
+            promptEvalDuration: Duration? = nil,
             evalCount: Int? = nil,
-            evalDuration: TimeInterval? = nil,
-            promptEvalCachedCount: Int? = nil
+            evalDuration: Duration? = nil
         ) {
             self.model = model
             self.createdAt = createdAt
@@ -655,7 +787,6 @@ extension Client {
             self.promptEvalDuration = promptEvalDuration
             self.evalCount = evalCount
             self.evalDuration = evalDuration
-            self.promptEvalCachedCount = promptEvalCachedCount
         }
     }
 
@@ -797,12 +928,18 @@ extension Client {
 // MARK: - Embeddings
 
 extension Client {
-    public struct EmbedResponse: Decodable, Sendable {
-        public let model: Model.ID
-        public let embeddings: Embeddings
-        public let totalDuration: TimeInterval?
-        public let loadDuration: TimeInterval?
-        public let promptEvalCount: Int?
+    /// Represents a response with embeddings from the model.
+    public struct EmbedResponse: Hashable, Codable, Sendable {
+        /// The model used to generate the embeddings.
+        public var model: Model.ID
+        /// One vector for each input, in the order of the inputs.
+        public var embeddings: Embeddings
+        /// The total duration of the request, if reported by the server.
+        public var totalDuration: Duration?
+        /// The time to load the model, if reported by the server.
+        public var loadDuration: Duration?
+        /// The number of tokens in the inputs, if reported by the server.
+        public var promptEvalCount: Int?
 
         enum CodingKeys: String, CodingKey {
             case model
@@ -810,6 +947,18 @@ extension Client {
             case totalDuration = "total_duration"
             case loadDuration = "load_duration"
             case promptEvalCount = "prompt_eval_count"
+        }
+
+        /// Creates an embed response object.
+        ///
+        /// Set the other properties after you create the object.
+        ///
+        /// - Parameters:
+        ///   - model: The model used to generate the embeddings.
+        ///   - embeddings: One vector for each input, in the order of the inputs.
+        public init(model: Model.ID, embeddings: Embeddings) {
+            self.model = model
+            self.embeddings = embeddings
         }
     }
 
@@ -887,14 +1036,14 @@ extension Client {
             /// The total evaluated input tokens, including image positions.
             ///
             /// Shared context is counted again when the model scores questions separately.
-            public let inputTokens: Int
+            public var inputTokens: Int
 
             /// The tokens generated internally for scoring.
             ///
             /// This count includes prefix preparation and retries.
             /// It may exceed the question count,
             /// and it is not the length of the JSON response.
-            public let outputTokens: Int
+            public var outputTokens: Int
 
             private enum CodingKeys: String, CodingKey {
                 case inputTokens = "input_tokens"
@@ -913,13 +1062,23 @@ extension Client {
         }
 
         /// The model used for the request.
-        public let model: Model.ID
+        public var model: Model.ID
 
         /// The answers, keyed by the question names in the request, in the order of the request.
-        public let answers: OrderedObject<SystemOne.Answer>
+        public var answers: OrderedObject<SystemOne.Answer>
 
         /// The token usage for the request.
-        public let usage: Usage
+        public var usage: Usage
+
+        /// The number of input tokens read from the cache, if reported by the server.
+        public var promptEvalCachedCount: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case model
+            case answers
+            case usage
+            case promptEvalCachedCount = "prompt_eval_cached_count"
+        }
 
         /// Creates a System One response object.
         ///
@@ -982,25 +1141,34 @@ extension Client {
 
 extension Client {
     /// Represents a response containing information about available models.
-    public struct ListModelsResponse: Codable, Sendable {
+    public struct ListModelsResponse: Hashable, Codable, Sendable {
         /// Represents a model.
-        public struct Model: Codable, Sendable {
-            /// The name of the model.
-            public let name: String
+        public struct Model: Hashable, Codable, Sendable {
+            /// The name of the model, as text to show.
+            public var name: String
+            /// The identifier of the model, for use in other requests.
+            public var model: Ollama.Model.ID
             /// The date and time the model was modified.
-            public let modifiedAt: String
+            public var modifiedAt: Date
             /// The size of the model.
-            public let size: Int64
+            public var size: Int64
             /// The digest of the model.
-            public let digest: String
+            public var digest: String
             /// The details of the model.
-            public let details: Ollama.Model.Details
+            public var details: Ollama.Model.Details
             /// The capabilities of the model (e.g., `"completion"`, `"tools"`),
             /// or `nil` if the server did not report them.
-            public let capabilities: Set<Ollama.Model.Capability>?
+            public var capabilities: Set<Ollama.Model.Capability>?
+            /// The name of the model on the remote host, if another server runs the model.
+            public var remoteModel: String?
+            /// The URL of the host that runs the model, if another server runs it.
+            public var remoteHost: String?
 
             private enum CodingKeys: String, CodingKey {
                 case name
+                case model
+                case remoteModel = "remote_model"
+                case remoteHost = "remote_host"
                 case modifiedAt = "modified_at"
                 case size
                 case digest
@@ -1009,32 +1177,51 @@ extension Client {
             }
 
             /// Creates a model object.
+            ///
+            /// Set the other properties after you create the object.
+            ///
             /// - Parameters:
             ///   - name: The name of the model.
+            ///   - model: The identifier of the model.
             ///   - modifiedAt: The date and time the model was modified.
             ///   - size: The size of the model.
             ///   - digest: The digest of the model.
             ///   - details: The details of the model.
-            ///   - capabilities: The capabilities of the model.
             public init(
                 name: String,
-                modifiedAt: String,
+                model: Ollama.Model.ID,
+                modifiedAt: Date,
                 size: Int64,
                 digest: String,
-                details: Ollama.Model.Details,
-                capabilities: Set<Ollama.Model.Capability>? = nil
+                details: Ollama.Model.Details
             ) {
                 self.name = name
+                self.model = model
                 self.modifiedAt = modifiedAt
                 self.size = size
                 self.digest = digest
                 self.details = details
-                self.capabilities = capabilities
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                name = try container.decode(String.self, forKey: .name)
+                // JSON from version 1 of this package has only the name.
+                model = try container.decode(
+                    Ollama.Model.ID.self, forKey: container.contains(.model) ? .model : .name)
+                modifiedAt = try container.decode(Date.self, forKey: .modifiedAt)
+                size = try container.decode(Int64.self, forKey: .size)
+                digest = try container.decode(String.self, forKey: .digest)
+                details = try container.decode(Ollama.Model.Details.self, forKey: .details)
+                capabilities = try container.decodeIfPresent(
+                    Set<Ollama.Model.Capability>.self, forKey: .capabilities)
+                remoteModel = try container.decodeIfPresent(String.self, forKey: .remoteModel)
+                remoteHost = try container.decodeIfPresent(String.self, forKey: .remoteHost)
             }
         }
 
         /// The models in the response.
-        public let models: [Model]
+        public var models: [Model]
 
         /// Creates a list models response object.
         /// - Parameters:
@@ -1057,26 +1244,30 @@ extension Client {
 
 extension Client {
     /// Represents a response containing information about running models.
-    public struct ListRunningModelsResponse: Decodable, Sendable {
+    public struct ListRunningModelsResponse: Hashable, Codable, Sendable {
         /// Represents a running model.
-        public struct Model: Decodable, Sendable {
-            /// The name of the model.
-            public let name: String
-            /// The model of the running model.
-            public let model: String
+        public struct Model: Hashable, Codable, Sendable {
+            /// The name of the model, as text to show.
+            public var name: String
+            /// The identifier of the model, for use in other requests.
+            public var model: Ollama.Model.ID
             /// The size of the running model.
-            public let size: Int64
+            public var size: Int64
             /// The digest of the running model.
-            public let digest: String
+            public var digest: String
             /// The details of the running model.
-            public let details: Ollama.Model.Details
+            public var details: Ollama.Model.Details
             /// The date and time the running model expires.
-            public let expiresAt: String
+            ///
+            /// A model that stays in memory forever expires after about 292 years.
+            public var expiresAt: Date
             /// The size of the running model in VRAM.
-            public let sizeVRAM: Int64
+            public var sizeVRAM: Int64
             /// The context length the model was loaded with,
             /// or `nil` if the server did not report it.
-            public let contextLength: Int?
+            ///
+            /// A model in the safetensors format can use a longer context than this value.
+            public var contextLength: Int?
 
             private enum CodingKeys: String, CodingKey {
                 case name
@@ -1088,10 +1279,47 @@ extension Client {
                 case sizeVRAM = "size_vram"
                 case contextLength = "context_length"
             }
+
+            /// Creates a running model object.
+            ///
+            /// Set the other properties after you create the object.
+            ///
+            /// - Parameters:
+            ///   - name: The name of the model.
+            ///   - model: The identifier of the model.
+            ///   - size: The size of the running model.
+            ///   - digest: The digest of the running model.
+            ///   - details: The details of the running model.
+            ///   - expiresAt: The date and time the running model expires.
+            ///   - sizeVRAM: The size of the running model in VRAM.
+            public init(
+                name: String,
+                model: Ollama.Model.ID,
+                size: Int64,
+                digest: String,
+                details: Ollama.Model.Details,
+                expiresAt: Date,
+                sizeVRAM: Int64
+            ) {
+                self.name = name
+                self.model = model
+                self.size = size
+                self.digest = digest
+                self.details = details
+                self.expiresAt = expiresAt
+                self.sizeVRAM = sizeVRAM
+            }
         }
 
         /// The models in the response.
-        public let models: [Model]
+        public var models: [Model]
+
+        /// Creates a list running models response object.
+        ///
+        /// - Parameter models: The models in the response.
+        public init(models: [Model]) {
+            self.models = models
+        }
     }
 
     /// Lists models that are currently loaded into memory.
@@ -1330,35 +1558,129 @@ extension Client {
 
 extension Client {
     /// A response containing information about a model.
-    public struct ShowModelResponse: Codable, Sendable {
+    public struct ShowModelResponse: Hashable, Codable, Sendable {
+        /// Information about a tensor of a model.
+        public struct Tensor: Hashable, Codable, Sendable {
+            /// The name of the tensor.
+            public var name: String
+
+            /// The type of the values, such as `F16`.
+            public var type: String
+
+            /// The size of each dimension.
+            public var shape: [UInt64]
+
+            /// Creates a tensor object.
+            ///
+            /// - Parameters:
+            ///   - name: The name of the tensor.
+            ///   - type: The type of the values.
+            ///   - shape: The size of each dimension.
+            public init(name: String, type: String, shape: [UInt64]) {
+                self.name = name
+                self.type = type
+                self.shape = shape
+            }
+        }
+
         /// The contents of the Modelfile for the model.
-        public let modelfile: String
+        ///
+        /// Empty if the server does not report it, which can occur with a cloud model.
+        public var modelfile: String
 
         /// The model parameters.
-        public let parameters: String?
+        public var parameters: String?
 
         /// The prompt template used by the model.
-        public let template: String
+        ///
+        /// Empty if the server does not report it, which can occur with a cloud model.
+        public var template: String
+
+        /// Where the prompt format of the model comes from, such as `renderer` or `go_template`.
+        ///
+        /// If the source is `renderer` or `renderer_parser`, the server does not use ``template``.
+        public var templateSource: String?
+
+        /// The name of the built-in renderer that formats the prompt, if any.
+        public var renderer: String?
+
+        /// The name of the built-in parser that reads the output, if any.
+        public var parser: String?
+
+        /// The system prompt of the model, if any.
+        public var system: String?
+
+        /// The message history of the model, if any.
+        public var messages: [Chat.Message]?
+
+        /// The licenses of the model, if any.
+        public var licenses: [String]?
 
         /// Detailed information about the model.
-        public let details: Model.Details
+        public var details: Model.Details
 
         /// Additional model information.
-        public let info: [String: Value]
+        public var info: [String: Value]
+
+        /// Information about the projector of a multimodal model, if any.
+        public var projectorInfo: [String: Value]?
+
+        /// The tensors of the model.
+        public var tensors: [Tensor]?
 
         /// Model capabilities (e.g., `"completion"`, `"vision"`).
-        public let capabilities: Set<Model.Capability>
+        public var capabilities: Set<Model.Capability>
+
+        /// The voices of a speech model, if any.
+        public var voices: [String]?
+
+        /// The name of the model on the remote host, if another server runs the model.
+        public var remoteModel: String?
+
+        /// The URL of the host that runs the model, if another server runs it.
+        public var remoteHost: String?
+
+        /// The date and time the model was modified.
+        public var modifiedAt: Date?
+
+        /// The earliest version of Ollama that can run the model, if any.
+        public var requires: String?
+
+        /// The context length that the server uses for the model,
+        /// or `nil` if the server does not know it before it loads the model.
+        public var servingContextLength: Int?
 
         private enum CodingKeys: String, CodingKey {
             case modelfile
             case parameters
             case template
+            case templateSource = "template_source"
+            case renderer
+            case parser
+            case system
+            case messages
+            case licenses
             case details
             case info = "model_info"
+            case projectorInfo = "projector_info"
+            case tensors
             case capabilities
+            case voices
+            case remoteModel = "remote_model"
+            case remoteHost = "remote_host"
+            case modifiedAt = "modified_at"
+            case requires
+            case servingContextLength = "serving_context_length"
+        }
+
+        private enum DeprecatedCodingKeys: String, CodingKey {
+            case license
         }
 
         /// Creates a show model response object.
+        ///
+        /// Set the other properties after you create the object.
+        ///
         /// - Parameters:
         ///   - modelfile: The contents of the Modelfile for the model.
         ///   - parameters: The model parameters.
@@ -1381,6 +1703,40 @@ extension Client {
             self.info = info
             self.capabilities = capabilities
         }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+
+            // The server omits these values if they are empty.
+            modelfile = try container.decodeIfPresent(String.self, forKey: .modelfile) ?? ""
+            template = try container.decodeIfPresent(String.self, forKey: .template) ?? ""
+            info = try container.decodeIfPresent([String: Value].self, forKey: .info) ?? [:]
+            capabilities =
+                try container.decodeIfPresent(Set<Model.Capability>.self, forKey: .capabilities) ?? []
+
+            details = try container.decode(Model.Details.self, forKey: .details)
+            parameters = try container.decodeIfPresent(String.self, forKey: .parameters)
+            templateSource = try container.decodeIfPresent(String.self, forKey: .templateSource)
+            renderer = try container.decodeIfPresent(String.self, forKey: .renderer)
+            parser = try container.decodeIfPresent(String.self, forKey: .parser)
+            system = try container.decodeIfPresent(String.self, forKey: .system)
+            messages = try container.decodeIfPresent([Chat.Message].self, forKey: .messages)
+            // An earlier server has one string for all licenses.
+            licenses =
+                try container.decodeIfPresent([String].self, forKey: .licenses)
+                ?? decoder.container(keyedBy: DeprecatedCodingKeys.self)
+                .decodeIfPresent(String.self, forKey: .license).map { [$0] }
+            projectorInfo = try container.decodeIfPresent(
+                [String: Value].self, forKey: .projectorInfo)
+            tensors = try container.decodeIfPresent([Tensor].self, forKey: .tensors)
+            voices = try container.decodeIfPresent([String].self, forKey: .voices)
+            remoteModel = try container.decodeIfPresent(String.self, forKey: .remoteModel)
+            remoteHost = try container.decodeIfPresent(String.self, forKey: .remoteHost)
+            modifiedAt = try container.decodeIfPresent(Date.self, forKey: .modifiedAt)
+            requires = try container.decodeIfPresent(String.self, forKey: .requires)
+            servingContextLength = try container.decodeIfPresent(
+                Int.self, forKey: .servingContextLength)
+        }
     }
 
     /// Shows information about a model.
@@ -1400,9 +1756,16 @@ extension Client {
 // MARK: - Get Ollama Version
 extension Client {
     /// A response containing the version of the Ollama server.
-    public struct VersionResponse: Decodable, Sendable {
+    public struct VersionResponse: Hashable, Codable, Sendable {
         /// The Ollama version.
-        public let version: String
+        public var version: String
+
+        /// Creates a version response object.
+        ///
+        /// - Parameter version: The Ollama version.
+        public init(version: String) {
+            self.version = version
+        }
     }
 
     /// Get the running version of the Ollama server.

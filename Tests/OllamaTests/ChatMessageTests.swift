@@ -101,4 +101,82 @@ struct ChatMessageTests {
         let messages = try server.request().json["messages"] as? [[String: String]]
         #expect(messages == [["role": "user", "content": "data: apples, oranges and pears"]])
     }
+
+    @Test("Roles that have no constant", arguments: ["developer", "Assistant", ""])
+    func otherRoles(name: String) throws {
+        let json = #"{"role":"\#(name)","content":"Hello"}"#
+        let message = try JSONDecoder().decode(Chat.Message.self, from: Data(json.utf8))
+
+        #expect(message == Chat.Message(role: .init(rawValue: name), content: "Hello"))
+        #expect(message.value == ["role": .string(name), "content": "Hello"])
+    }
+
+    @Test
+    func requestHasEachProperty() throws {
+        var message = Chat.Message(role: .assistant, content: "Hello")
+        #expect(message.value == ["role": "assistant", "content": "Hello"])
+
+        message.images = [Data([1, 2, 3])]
+        message.thinking = "Hmm"
+        message.toolName = "get_weather"
+        message.toolCallID = "call_1"
+        var call = Chat.Message.ToolCall(
+            id: "call_2", function: .init(name: "get_weather", arguments: ["city": "Tokyo"]))
+        call.function.index = 1
+        message.toolCalls = [call]
+
+        // The JSON names of the fields: api/types.go:206-239
+        #expect(
+            message.value == [
+                "role": "assistant",
+                "content": "Hello",
+                "images": ["AQID"],
+                "tool_calls": [
+                    [
+                        "id": "call_2",
+                        "function": [
+                            "index": 1, "name": "get_weather", "arguments": ["city": "Tokyo"],
+                        ],
+                    ]
+                ],
+                "thinking": "Hmm",
+                "tool_name": "get_weather",
+                "tool_call_id": "call_1",
+            ])
+
+        // The request and the `Codable` conformance use the same format.
+        // `JSONDecoder` sorts the keys, so decode both.
+        #expect(try JSONDecoder().decode(Value.self, from: message.value.jsonData) == Value(message))
+        #expect(
+            try JSONDecoder().decode(Chat.Message.self, from: message.value.jsonData) == message)
+    }
+
+    @Test
+    func toolResultWithImage() {
+        let message = Chat.Message.tool("Screenshot", images: [Data([1])], toolName: "capture")
+
+        #expect(message.role == .tool)
+        #expect(message.images == [Data([1])])
+        #expect(message.toolName == "capture")
+    }
+
+    @Test
+    func toolCallsWithoutContent() throws {
+        // docs/capabilities/tool-calling.mdx:225-250, with one of the calls
+        let json = """
+            {"role":"assistant","tool_calls":[{"type":"function","function":{"index":0,"name":"get_temperature","arguments":{"city":"New York"}}}]}
+            """
+        let message = try JSONDecoder().decode(Chat.Message.self, from: Data(json.utf8))
+
+        #expect(message.content == "")
+        #expect(message.toolCalls?.first?.function.name == "get_temperature")
+    }
+
+    @Test("Names in text do not show the type")
+    func descriptions() {
+        #expect("\(Chat.Message.Role.user)" == "user")
+        #expect("\(Chat.Message.Role(rawValue: "developer"))" == "developer")
+        #expect("\(Client.DoneReason.stop)" == "stop")
+        #expect("\(Model.Capability.tools)" == "tools")
+    }
 }

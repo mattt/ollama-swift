@@ -308,6 +308,7 @@ let response = try await client.chat(
 Many models generate the properties in the order of the schema,
 so you can put a property with the reasons before the property with the answer.
 In a chat, a model that uses the template of its GGUF file generates them in alphabetical order.
+For such a model, the property `templateSource` of `showModel(_:)` is `gguf_chat_template`.
 The format parameter works with both `chat` and `generate` methods.
 
 ### Using Thinking Models
@@ -637,7 +638,7 @@ To list the models that are loaded into memory, use `listRunningModels()`.
 do {
     let response = try await client.listModels()
     for model in response.models {
-        print("Model: \(model.name), Modified: \(model.modifiedAt)")
+        print("Model: \(model.name), Modified: \(model.modifiedAt.formatted())")
     }
 } catch {
     print("Error: \(error)")
@@ -854,6 +855,42 @@ let stream = try await client.chatStream(model: "llama3.2", messages: messages)
 let stream = client.chatStream(model: "llama3.2", messages: messages)
 ```
 
+### Durations are `Duration` values
+
+Ollama sends nanoseconds,
+and version 1 gave this number as a `TimeInterval`, which has the unit seconds.
+
+```swift
+// Before
+if let duration = response.totalDuration {
+    print("\(duration / 1_000_000_000) seconds")
+}
+
+// After
+if let duration = response.totalDuration {
+    print("\(duration / .seconds(1)) seconds")
+}
+```
+
+### Dates are `Date` values
+
+The properties `modifiedAt` of a model and `expiresAt` of a running model were strings.
+In addition, the property `model` of a running model is a `Model.ID`. Its `rawValue` is the string.
+
+```swift
+// Before
+for model in try await client.listModels().models {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions.insert(.withFractionalSeconds)
+    print(formatter.date(from: model.modifiedAt) ?? .distantPast)
+}
+
+// After
+for model in try await client.listModels().models {
+    print(model.modifiedAt)
+}
+```
+
 ### JSON objects keep the order of their keys
 
 Many models read the parameters of a tool, the properties of a schema,
@@ -909,6 +946,28 @@ let isTokyo = call.function.arguments.dictionary == ["city": "Tokyo", "unit": "c
 This comparison ignores the order of one object.
 For an object in this object, compare the `dictionary` of that object also.
 
+### Roles are open
+
+`Chat.Message.Role` is a structure, because Ollama can add roles.
+A `switch` over a role needs a default case, `Role(rawValue:)` does not return an optional,
+and `Role.allCases` is gone.
+
+```swift
+// Before
+switch message.role {
+case .user: print("You")
+case .assistant: print("Model")
+case .system, .tool: break
+}
+
+// After
+switch message.role {
+case .user: print("You")
+case .assistant: print("Model")
+default: break
+}
+```
+
 ### The client does not use the main actor
 
 `Client` was isolated to the main actor, so each response was decoded there.
@@ -960,14 +1019,51 @@ let content = Value.string(url).dataValue?.1
 
 ### Changes to initializers and references
 
-`Client.init` has one more parameter.
-A reference to it, such as `Client.init(session:host:userAgent:)`, does not compile.
-Use a closure instead.
+These changes affect code that creates a response, such as a test or a preview:
+
+- `ListModelsResponse.Model` requires `model`, the identifier of the model.
+- The parameters `capabilities` of `ListModelsResponse.Model`
+  and `promptEvalCachedCount` of `ChatResponse` and `GenerateResponse`, which version 1.10 added, are gone.
+  Create the object, and then set the property.
+- The durations and dates have the new types.
+
+```swift
+// Before
+let model = Client.ListModelsResponse.Model(
+    name: "llama3.2:latest", modifiedAt: "2025-10-26T17:15:24Z", size: 2_019_393_189,
+    digest: "a80c4f17acd5", details: details)
+
+// After
+let model = Client.ListModelsResponse.Model(
+    name: "llama3.2:latest", model: "llama3.2:latest", modifiedAt: Date(), size: 2_019_393_189,
+    digest: "a80c4f17acd5", details: details)
+```
+
+Some functions and initializers have more parameters or overloads.
+A reference to one of them,
+such as `Client.init(session:host:userAgent:)` or `Chat.Message.tool`,
+can stop compiling or have a different type, also if the reference has its labels.
+Use a closure instead:
+
+```swift
+// Before
+let messages = ["18.5 °C", "cloudy"].map(Chat.Message.tool)
+let calls = functions.map(Chat.Message.ToolCall.init(function:))
+
+// After
+let messages = ["18.5 °C", "cloudy"].map { Chat.Message.tool($0) }
+let calls = functions.map { Chat.Message.ToolCall(function: $0) }
+```
 
 ### Changes in behavior
 
 The compiler does not find these changes:
 
+- **A duration divided by a number is still a duration.**
+  The expression `duration / 1_000_000_000` compiles, but its result is now wrong.
+  Search your code for `totalDuration`, `loadDuration`, `promptEvalDuration`, and `evalDuration`,
+  and replace a division by a number, such as `/ 1_000_000_000` or `/ 1e9`, with `/ .seconds(1)`.
+  Text that contains a duration or a date also changes.
 - **Model operations throw errors.**
   If your code ignores the result, as in `_ = try await client.deleteModel("old")`,
   an error now stops the function. Catch the error where a failure is acceptable.
@@ -1008,6 +1104,12 @@ The compiler does not find these changes:
   The part of the path before the endpoint can change.
   Use the part of the address before `/api` as the host.
   A redirect from `http` to `https` continues to work if the host is the same and has the default ports.
+- **Dates must have the format of RFC 3339.**
+  The strategy `iso8601WithFractionalSeconds` throws an error for a day that is not in the calendar,
+  such as February 29, 2023, for the hour 24, and for `UTC` instead of `Z`.
+- **Each text is a role.**
+  `Role(rawValue:)` and `Chat.Message.init(from:)` accept a role that has no constant.
+  To check a role, compare it with the constants.
 - **A `userAgent` that is not valid stops each request.**
   If it contains a line break or a character that is not in Latin-1,
   the client throws an error with the code `.invalidRequest`.
@@ -1022,10 +1124,24 @@ The compiler does not find these changes:
 - **Text that looks like a data URL stays text.**
   A string such as `data:text/plain;base64,SGk=` in a response is a `Value.string`, not a `Value.data`.
   The property `dataValue` decodes it.
+- **Identifiers have a host.**
+  For `hf.co/user/model`, `Model.ID` has the host `hf.co`, the namespace `user`, and the model `model`.
+  Before, it had the namespace `hf.co` and the model `user/model`.
+  An identifier with an empty host, namespace, or model, such as `user/`, is not valid.
+  A literal or an interpolation that is not valid stops the program,
+  so use `Model.ID(rawValue:)` for text from a user.
+  Patterns ignore case, as `==` does.
+  A pattern without a host, such as `user/model`, now also matches `hf.co/user/model`.
 - **A complete schema for a tool keeps all of its keywords.**
   If the `parameters` of a `Tool` are a complete JSON Schema, version 1 removed keywords such as `$defs`.
-- **`Client.Error` is a `LocalizedError`.**
-  If you added this conformance, remove yours, because Swift ignores it.
+- **Saved responses contain dates as text.**
+  A response that you encode has its dates in the format of Ollama.
+  The date strategy of the encoder has no effect, and version 1 cannot read these dates by default.
+  Version 2 reads responses that version 1 saved. Use the default key strategies for both.
+- **Types have more conformances.**
+  All responses are `Hashable` and `Codable`, `Client.Error` is a `LocalizedError`,
+  and `Chat.Message.Role` and `Model.Capability` are `CustomStringConvertible`.
+  If you added one of these conformances, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.
 
 ## License

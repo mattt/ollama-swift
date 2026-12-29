@@ -22,7 +22,7 @@ struct RequestTests {
             return .json(#"{"model":"all-minilm","embeddings":[[0.010071029,-0.0017594862]]}"#)
         case "/api/show":
             return .json(
-                #"{"modelfile":"","template":"","details":{"parent_model":"","format":"gguf","family":"llama","families":null,"parameter_size":"8B","quantization_level":"Q4_0"},"model_info":{},"capabilities":[]}"#
+                #"{"details":{"parent_model":"","format":"gguf","family":"llama","families":null,"parameter_size":"8B","quantization_level":"Q4_0"}}"#
             )
         case "/api/create":
             return .lines([#"{"status":"success"}"#])

@@ -208,6 +208,40 @@ struct RequestTests {
 
         #expect(server.requests.map(\.text) == [#"{"model":"m"}"#, #"{"model":"m","verbose":true}"#])
     }
+
+    @Test
+    func create() async throws {
+        // api/types.go:851-918
+        var request = Client.CreateModelRequest(name: "m")
+        request.from = "f"
+        request.files = ["b.gguf": "sha256:2", "a.gguf": "sha256:1"]
+        request.draftFiles = ["d.safetensors": "sha256:3"]
+        request.quantize = "nvfp4"
+        request.draftQuantize = "int4"
+        request.system = "y"
+        request.template = "t"
+        request.renderer = "r"
+        request.parser = "p"
+        request.parameters = ["temperature": 1]
+        request.messages = [.user("Hi")]
+        request.licenses = ["MIT", "Apache-2.0"]
+        // The number of values makes it improbable that a random order is the correct order.
+        request.capabilities = [
+            .vision, .decision, .completion, .tools, .insert, .embedding, .thinking, .image, .audio, .speech,
+        ]
+        request.requires = "0.40.0"
+        try await server.client().createModel(request)
+        for try await progress in server.client().createModelStream(request) {
+            #expect(progress.status == "success")
+        }
+
+        #expect(
+            server.requests.map(\.text)
+                == Array(
+                    repeating:
+                        #"{"model":"m","stream":true,"from":"f","files":{"a.gguf":"sha256:1","b.gguf":"sha256:2"},"draft_files":{"d.safetensors":"sha256:3"},"quantize":"nvfp4","draft_quantize":"int4","system":"y","template":"t","renderer":"r","parser":"p","parameters":{"temperature":1},"messages":[{"role":"user","content":"Hi"}],"license":["MIT","Apache-2.0"],"capabilities":["audio","completion","decision","embedding","image","insert","speech","thinking","tools","vision"],"requires":"0.40.0"}"#,
+                    count: 2))
+    }
 }
 
 extension Client.EmbedRequest.Input {

@@ -67,14 +67,18 @@ struct ClientConfigurationTests {
                 == ["no-store", "no-store, no-transform", "No-Store, no-cache"])
     }
 
-    @Test("Headers of a stream and of a request without a response object")
+    @Test("Headers of a stream, of a request without a response object, and of an upload")
     func sendsHeadersWithEachRequest() async throws {
-        let server = StubServer(.lines([#"{"status":"success"}"#]))
+        let server = StubServer { request in
+            request.method == "HEAD" ? .init(status: 404) : .lines([#"{"status":"success"}"#])
+        }
         let client = server.client(headers: ["Authorization": "Bearer key"])
         try await client.pullModel("llama3.2")
         try await client.deleteModel("llama3.2")
+        try await client.uploadBlob(Data("GGUF".utf8))
 
-        #expect(server.requests.map { $0.headers["Authorization"] } == ["Bearer key", "Bearer key"])
+        #expect(server.requests.map(\.method) == ["POST", "DELETE", "HEAD", "POST"])
+        #expect(server.requests.allSatisfy { $0.headers["Authorization"] == "Bearer key" })
     }
 
     @Test

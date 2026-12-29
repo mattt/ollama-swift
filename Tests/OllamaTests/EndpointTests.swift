@@ -25,6 +25,8 @@ struct EndpointTests {
             case "/api/show": return .json(#"{"details":\#(Self.detailsJSON)}"#)
             case "/v1/systemone":
                 return .json(#"{"model":"m","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}"#)
+            case "/api/web_search": return .json(#"{"results":[]}"#)
+            case "/api/web_fetch": return .json(#"{"title":"","content":""}"#)
             default: return .json(#"{"status":"success"}"#)
             }
         }
@@ -39,6 +41,8 @@ struct EndpointTests {
         _ = try await client.embed(model: "m", input: "a")
         _ = try await client.showModel("m")
         _ = try await client.systemOne(model: "m", state: "s", questions: [:])
+        _ = try await client.webSearch("a")
+        _ = try await client.webFetch("a")
         try await client.createModel(name: "m", from: "f")
         try await client.copyModel(source: "a", destination: "b")
         try await client.pullModel("m")
@@ -50,8 +54,9 @@ struct EndpointTests {
             server.requests.map { "\($0.method) \($0.path)" } == [
                 "GET /api/tags", "GET /api/ps", "GET /api/version", "POST /api/generate",
                 "POST /api/generate", "POST /api/chat", "POST /api/chat", "POST /api/embed",
-                "POST /api/show", "POST /v1/systemone", "POST /api/create", "POST /api/copy",
-                "POST /api/pull", "POST /api/pull", "POST /api/push", "POST /api/push",
+                "POST /api/show", "POST /v1/systemone", "POST /api/web_search", "POST /api/web_fetch",
+                "POST /api/create", "POST /api/copy", "POST /api/pull", "POST /api/pull",
+                "POST /api/push", "POST /api/push",
             ])
         #expect(server.requests.prefix(3).allSatisfy { $0.body.isEmpty })
         #expect(server.requests.allSatisfy { $0.headers["Accept"] == "application/json" })
@@ -172,4 +177,13 @@ struct EndpointTests {
         #expect(try server.request().headers["User-Agent"] == "B")
     }
 
+    @Test
+    func fileIsNotUploadedAgain() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data("GGUF".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let server = StubServer(.init(status: 200))
+        _ = try await server.client().uploadBlob(contentsOf: url)
+        #expect(server.requests.map(\.method) == ["HEAD"])
+    }
 }

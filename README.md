@@ -83,6 +83,18 @@ that has letters and digits, but no separator, such as a space or a colon.
 Headers that describe a request, such as `Accept` and `User-Agent`, have no keys.
 The properties `response` and `signInURL` of an error contain what the server sent.
 
+The same client can search the web and read web pages:
+
+```swift
+let search = try await cloud.webSearch("What is new in Swift?", maxResults: 3)
+for result in search.results {
+    print("\(result.title): \(result.url)")
+}
+
+let page = try await cloud.webFetch("https://www.swift.org")
+print(page.content)
+```
+
 ### Handling errors
 
 If the server reports an error, the client throws a `Client.Error`
@@ -743,6 +755,20 @@ try await client.createModel(
 )
 ```
 
+Create a model from a file:
+
+```swift
+let file = URL(fileURLWithPath: "model.gguf")
+let digest = try await client.uploadBlob(contentsOf: file)
+
+var request = Client.CreateModelRequest(name: "my-model")
+request.files = [file.lastPathComponent: digest]
+
+for try await progress in client.createModelStream(request) {
+    print(progress.status)
+}
+```
+
 #### Pushing a model
 
 ```swift
@@ -810,7 +836,7 @@ do {
 
 The function `createModel(name:modelfile:path:)` is gone,
 because the server does not accept a Modelfile.
-Use `createModel(name:from:)`.
+Use `createModel(name:from:)` or `createModel(_:)`.
 
 ```swift
 // Before

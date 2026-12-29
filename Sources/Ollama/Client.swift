@@ -17,7 +17,7 @@ import Foundation
 /// It thus does not follow a redirect that keeps the method and the body,
 /// such as one with the status 307 or 308,
 /// unless the redirect only changes `http` to `https` and both addresses have the default ports.
-/// A copy and a deletion follow a redirect only if it keeps the method and the endpoint,
+/// A copy, a deletion, and an upload follow a redirect only if it keeps the method and the endpoint,
 /// such as `/api/delete`. The part of the path before the endpoint can change.
 /// `URLSession` removes the header `Authorization` after each redirect.
 ///
@@ -81,7 +81,7 @@ public final class Client: Sendable {
     ///   - host: The host URL to use for requests. Do not include `/api`.
     ///   - userAgent: The value for the `User-Agent` header sent in requests, if any. Defaults to `nil`.
     ///   - headers: Additional headers to send in requests, by name. These replace the client's own headers,
-    ///     but the client adds `no-store` to `Cache-Control`.
+    ///     but the client adds `no-store` to `Cache-Control`, and it sets the `Content-Type` of an uploaded file.
     ///     If a value contains a line break, or a character that is not in Latin-1, each request throws an error.
     public init(
         session: URLSession? = nil,
@@ -120,6 +120,7 @@ public final class Client: Sendable {
 
     enum Method: String, Hashable {
         case get = "GET"
+        case head = "HEAD"
         case post = "POST"
         case delete = "DELETE"
     }
@@ -138,18 +139,26 @@ public final class Client: Sendable {
 
     /// Sends a request and returns the body of the response.
     ///
+    /// - Parameters:
+    ///   - request: The request to send.
+    ///   - load: The function of the session that sends the request.
     /// - Throws: A ``Error/Code/serverError`` if the status is not in the range 200–299,
     ///   or if the body is an error object,
     ///   or a `CancellationError` if the task is cancelled.
     @discardableResult
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func send(
+        _ request: URLRequest,
+        load: (URLSession, URLRequest, any URLSessionTaskDelegate) async throws -> (Data, URLResponse) = {
+            try await $0.data(for: $1, delegate: $2)
+        }
+    ) async throws -> (Data, HTTPURLResponse) {
         // A session can start a request before it finds that the task is cancelled.
         try Task.checkCancellation()
 
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request, delegate: taskDelegate)
+            (data, response) = try await load(session, request, taskDelegate)
         } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
             throw CancellationError()
         }
@@ -1695,15 +1704,139 @@ extension Client {
 // MARK: - Create Model
 
 extension Client {
+    /// A request to create a model from an existing model or from files.
+    ///
+    /// To create a model from files, upload them first:
+    ///
+    /// ```swift
+    /// let digest = try await client.uploadBlob(contentsOf: url)
+    ///
+    /// var request = Client.CreateModelRequest(name: "my-model")
+    /// request.files = ["model.gguf": digest]
+    /// try await client.createModel(request)
+    /// ```
+    public struct CreateModelRequest: Hashable, Sendable {
+        /// The name of the model to create.
+        public var name: Model.ID
+
+        /// The name of an existing model to create the new model from.
+        public var from: String?
+
+        /// The digests of the files to create the model from, by the name of the file.
+        ///
+        /// To upload a file, use ``Client/uploadBlob(contentsOf:)``.
+        public var files: [String: String]?
+
+        /// The digests of the files of a draft model, by the name of the file.
+        ///
+        /// The server uses a draft model to generate tokens faster.
+        public var draftFiles: [String: String]?
+
+        /// The type that the server converts the weights of safetensors files to, such as `nvfp4`.
+        public var quantize: String?
+
+        /// The type that the server converts the weights of the draft files to.
+        public var draftQuantize: String?
+
+        /// A system prompt for the new model.
+        public var system: String?
+
+        /// A prompt template for the new model.
+        ///
+        /// Many models have a built-in renderer or a chat template in their file.
+        /// For a chat with such a model, the server can ignore this template and does not report it.
+        /// ``Client/generate(_:)`` uses the template of its request with each model.
+        public var template: String?
+
+        /// The name of the built-in renderer that formats the prompt.
+        public var renderer: String?
+
+        /// The name of the built-in parser that reads the output.
+        public var parser: String?
+
+        /// Model parameters, such as `temperature`.
+        public var parameters: [String: Value]?
+
+        /// Message history to include in the new model.
+        public var messages: [Chat.Message]?
+
+        /// The licenses of the new model.
+        public var licenses: [String]?
+
+        /// Capabilities to add to the ones that the server finds in the model.
+        public var capabilities: Set<Model.Capability>?
+
+        /// The earliest version of Ollama that can run the model, such as `0.40.0`.
+        public var requires: String?
+
+        /// Creates a request.
+        ///
+        /// Set ``from`` or ``files``, and the other properties, after you create the request.
+        ///
+        /// - Parameter name: The name of the model to create.
+        public init(name: Model.ID) {
+            self.name = name
+        }
+
+        fileprivate var params: Value.Object {
+            func object(_ strings: [String: String]) -> Value {
+                .object(Value.Object(strings.mapValues { .string($0) }))
+            }
+
+            var params: Value.Object = ["model": .string(name.rawValue), "stream": true]
+            params["from"] = from.map { .string($0) }
+            params["files"] = files.map(object)
+            params["draft_files"] = draftFiles.map(object)
+            params["quantize"] = quantize.map { .string($0) }
+            params["draft_quantize"] = draftQuantize.map { .string($0) }
+            params["system"] = system.map { .string($0) }
+            params["template"] = template.map { .string($0) }
+            params["renderer"] = renderer.map { .string($0) }
+            params["parser"] = parser.map { .string($0) }
+            params["parameters"] = parameters.map { .object(Value.Object($0)) }
+            params["messages"] = messages.map { .array($0.map(\.value)) }
+            params["license"] = licenses.map { .array($0.map { .string($0) }) }
+            params["capabilities"] = capabilities.map {
+                .array($0.sorted().map { .string($0.rawValue) })
+            }
+            params["requires"] = requires.map { .string($0) }
+            return params
+        }
+    }
+
+    /// Creates a model.
+    ///
+    /// To show the progress, use ``createModelStream(_:)``.
+    ///
+    /// - Parameter request: The request.
+    /// - Throws: An error if the server cannot create the model.
+    public func createModel(_ request: CreateModelRequest) async throws {
+        try await waitForSuccess("/api/create", params: request.params)
+    }
+
+    /// Creates a model, and reports the progress.
+    ///
+    /// If the server must download the model in ``CreateModelRequest/from``,
+    /// the stream can contain the status `success` more than once.
+    ///
+    /// - Parameter request: The request.
+    /// - Returns: A stream of progress objects.
+    ///   The stream throws an error if the server cannot create the model.
+    public func createModelStream(
+        _ request: CreateModelRequest
+    ) -> ResponseStream<ProgressResponse> {
+        progressStream("/api/create", params: request.params)
+    }
+
     /// Creates a model from an existing model.
+    ///
+    /// For more controls, use ``createModel(_:)``.
     ///
     /// - Parameters:
     ///   - name: The name of the model to create.
     ///   - from: The name of an existing model to create the new model from.
     ///   - system: A system prompt for the new model.
-    ///   - template: A prompt template for the new model.
-    ///     Many models have a built-in renderer or a chat template in their file.
-    ///     For a chat with such a model, the server can ignore this template and does not report it.
+    ///   - template: A prompt template for the new model. The server can ignore it, see ``CreateModelRequest/template``.
     ///   - parameters: Model parameters, such as `temperature`.
     ///   - messages: Message history to include in the new model.
     /// - Throws: An error if the server cannot create the model.
@@ -1715,16 +1848,13 @@ extension Client {
         parameters: [String: Value]? = nil,
         messages: [Chat.Message]? = nil
     ) async throws {
-        var params: Value.Object = [
-            "model": .string(name.rawValue),
-            "stream": true,
-            "from": .string(from),
-        ]
-        params["system"] = system.map { .string($0) }
-        params["template"] = template.map { .string($0) }
-        params["parameters"] = parameters.map { .object(Value.Object($0)) }
-        params["messages"] = messages.map { .array($0.map(\.value)) }
-        try await waitForSuccess("/api/create", params: params)
+        var request = CreateModelRequest(name: name)
+        request.from = from
+        request.system = system
+        request.template = template
+        request.parameters = parameters
+        request.messages = messages
+        try await createModel(request)
     }
 }
 

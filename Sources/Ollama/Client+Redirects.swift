@@ -80,8 +80,10 @@ extension Client {
 
         /// Whether the client sends a redirected request.
         ///
-        /// Another origin does not receive a body, which can contain a prompt or an image.
+        /// Another origin does not receive a body, which can contain a prompt or a file.
+        /// It also cannot answer a HEAD request, which asks if the server has the file of an upload.
         static func canFollow(_ request: URLRequest, from origin: URL?) -> Bool {
+            // The body of an upload is not a property of its request, so check the method.
             request.httpMethod == "GET"
                 || haveSameOrigin(origin, request.url) || isUpgrade(from: origin, to: request.url)
         }
@@ -89,12 +91,13 @@ extension Client {
         /// Whether a redirected request does the work of the first request.
         ///
         /// A server can redirect a request to a different page, such as a sign-in page, with the status 200.
-        /// For a copy and a deletion of a model, the status can be the only sign of success,
+        /// For a copy, a deletion, an upload, and the check for a file, the status can be the only sign of success,
         /// so the client follows a redirect only to the same endpoint, such as `/api/delete`.
         /// The part of the path before the endpoint can be different, because a proxy can add a base path.
         private func hasSamePurpose(_ request: URLRequest, as task: URLSessionTask) -> Bool {
             guard let first = task.originalRequest,
                 first.url?.lastPathComponent == "copy" || first.httpMethod == "DELETE"
+                    || first.httpMethod == "HEAD" || task is URLSessionUploadTask
             else { return true }
             let endpoint = Self.pathComponents(of: first.url).dropFirst(hostPathCount)
             return request.httpMethod == first.httpMethod

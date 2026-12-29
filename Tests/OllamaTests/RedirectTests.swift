@@ -10,7 +10,7 @@
 
         /// The kinds of requests that the client sends.
         enum Operation: CaseIterable {
-            case get, post, stream, delete
+            case get, post, stream, delete, upload, fileUpload
 
             func run(with client: Client) async throws {
                 switch self {
@@ -18,6 +18,12 @@
                 case .post: _ = try await client.copyModel(source: "prompt", destination: "b")
                 case .stream: try await client.pullModel("prompt")
                 case .delete: try await client.deleteModel("prompt")
+                case .upload: try await client.uploadBlob(Data("prompt".utf8))
+                case .fileUpload:
+                    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+                    try Data("prompt".utf8).write(to: file)
+                    defer { try? FileManager.default.removeItem(at: file) }
+                    try await client.uploadBlob(contentsOf: file)
                 }
             }
         }
@@ -35,6 +41,8 @@
                 self.second = second
                 self.first = try await LocalServer { request in
                     if request.path.hasPrefix("/moved") { return answer }
+                    // The server does not have the file of an upload.
+                    if request.method == "HEAD" { return .init(status: 404) }
                     return .init(status: status, headers: ["Location": "\(base)/moved\(request.path)"])
                 }
             }
@@ -95,22 +103,29 @@
 
         @Test(
             "The status 200 of a different endpoint is not a sign of success",
-            arguments: [301, 302, 303, 307, 308], [Operation.post, .delete])
-        func differentEndpoint(status: Int, operation: Operation) async throws {
+            arguments: [301, 302, 303, 307, 308],
+            [
+                (Operation.post, "POST"), (.delete, "DELETE"), (.upload, "HEAD"), (.upload, "POST"),
+                (.fileUpload, "POST"),
+            ])
+        func differentEndpoint(status: Int, step: (operation: Operation, method: String)) async throws {
             for index in Self.otherEndpoints(for: "/api/copy").indices {
                 let server = try await LocalServer { request in
                     if request.path.contains("login") { return .init() }
+                    // The server does not have the file of an upload.
+                    guard request.method == step.method else { return .init(status: 404) }
                     let location = Self.otherEndpoints(for: request.path)[index]
                     return .init(status: status, headers: ["Location": location])
                 }
                 defer { server.stop() }
 
                 let error = await #expect(throws: Client.Error.self) {
-                    try await operation.run(with: Client(host: server.url))
+                    try await step.operation.run(with: Client(host: server.url))
                 }
                 #expect(error?.statusCode == status)
                 #expect(error?.message.hasPrefix("The client did not follow a redirect to ") == true)
-                #expect(server.requests.count == 1)
+                #expect(server.requests.last?.method == step.method)
+                #expect(!server.requests.contains { $0.path.contains("login") })
             }
         }
 
@@ -118,12 +133,14 @@
             "A redirect can change the base path of a proxy",
             arguments: [("", "/moved"), ("/ollama", ""), ("/ollama", "/a/b"), ("/api", "")], ["", "/", "?a=1"])
         func basePath(paths: (old: String, new: String), end: String) async throws {
-            for operation in [Operation.post, .delete] {
+            for operation in [Operation.post, .delete, .upload, .fileUpload] {
                 let server = try await LocalServer { request in
                     guard request.path.hasPrefix("\(paths.old)/api/") else {
-                        return .init(chunks: [#"{"status":"success"}"#])
+                        // The server does not have the file of an upload.
+                        return request.method == "HEAD"
+                            ? .init(status: 404) : .init(chunks: [#"{"status":"success"}"#])
                     }
-                    let endpoint = request.path.dropFirst(paths.old.count)
+                    let endpoint = request.path.dropFirst(paths.old.count).replacingOccurrences(of: ":", with: "%3A")
                     return .init(status: 307, headers: ["Location": paths.new + endpoint + end])
                 }
                 defer { server.stop() }
@@ -135,10 +152,15 @@
             }
         }
 
-        @Test("The rules for a second redirect apply to the first address", arguments: [Operation.post, .delete])
+        @Test(
+            "The rules for a second redirect apply to the first address",
+            arguments: [Operation.post, .delete, .upload])
         func secondRedirect(operation: Operation) async throws {
             let server = try await LocalServer { request in
-                if request.path.hasPrefix("/b/") { return .init(chunks: [#"{"status":"success"}"#]) }
+                if request.path.hasPrefix("/b/") {
+                    // The server does not have the file of an upload.
+                    return request.method == "HEAD" ? .init(status: 404) : .init(chunks: [#"{"status":"success"}"#])
+                }
                 let location = request.path.hasPrefix("/a/") ? "/b" + request.path.dropFirst(2) : "/a" + request.path
                 return .init(status: 307, headers: ["Location": location])
             }

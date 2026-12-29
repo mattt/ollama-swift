@@ -79,6 +79,75 @@ struct EndpointTests {
                 == [false, false, false, false, true, true, true, true])
     }
 
+    @Test
+    func embedForwardsParameters() async throws {
+        let server = StubServer(.json(#"{"model":"m","embeddings":[]}"#))
+        _ = try await server.client().embed(
+            model: "m", input: "a", truncate: false, options: ["num_ctx": 8])
+
+        #expect(
+            try server.request().text
+                == #"{"model":"m","input":"a","truncate":false,"options":{"num_ctx":8}}"#)
+    }
+
+    @Test
+    func defaultParameters() async throws {
+        let server = StubServer { request in
+            request.path == "/api/embed"
+                ? .json(#"{"model":"m","embeddings":[]}"#)
+                : request.path == "/api/generate"
+                    ? .json(#"{"model":"m","created_at":"2023-08-04T19:22:45Z","response":"","done":true}"#)
+                    : .json(
+                        #"{"model":"m","created_at":"2023-08-04T19:22:45Z","message":{"role":"assistant","content":""},"done":true}"#)
+        }
+        let client = server.client()
+        _ = try await client.generate(model: "m", prompt: "p")
+        for try await _ in client.generateStream(model: "m", prompt: "p") {}
+        _ = try await client.chat(model: "m", messages: [])
+        for try await _ in client.chatStream(model: "m", messages: []) {}
+        _ = try await client.embed(model: "m", inputs: ["a"])
+
+        #expect(
+            server.requests.map(\.text) == [
+                #"{"model":"m","prompt":"p","stream":false,"raw":false}"#,
+                #"{"model":"m","prompt":"p","stream":true,"raw":false}"#,
+                #"{"model":"m","messages":[],"stream":false}"#,
+                #"{"model":"m","messages":[],"stream":true}"#,
+                #"{"model":"m","input":["a"],"truncate":true}"#,
+            ])
+    }
+
+    @Test
+    func systemOneForwardsParameters() async throws {
+        let server = StubServer(
+            .json(#"{"model":"m","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}"#))
+        _ = try await server.client().systemOne(
+            model: "m", state: ["a", "b"],
+            questions: ["q": .noul(instructions: "i", criteria: .init(whenTrue: "t"))],
+            images: [Data([1])], keepAlive: .forever)
+
+        #expect(
+            try server.request().text
+                == #"{"model":"m","state":["a","b"],"questions":{"q":{"type":"noul","instructions":"i","criteria":{"true":"t"}}},"images":["AQ=="],"keep_alive":-1}"#
+        )
+    }
+
+    private struct OrderedTool: ToolProtocol {
+        let schema: any (Codable & Sendable)
+    }
+
+    @Test
+    func otherToolKeepsItsOrder() async throws {
+        let server = StubServer(
+            .json(
+                #"{"model":"m","created_at":"2023-08-04T19:22:45Z","message":{"role":"assistant","content":""},"done":true}"#))
+        let keys = ["q", "w", "e", "r", "t", "y"]
+        let schema = Value.Object(keys.map { ($0, 1) })
+        _ = try await server.client().chat(model: "m", messages: [], tools: [OrderedTool(schema: schema)])
+
+        #expect(try server.request().text.contains(#""tools":[{"q":1,"w":1,"e":1,"r":1,"t":1,"y":1}]"#))
+    }
+
     @MainActor
     @Test
     func decodesOutsideTheMainActor() async throws {

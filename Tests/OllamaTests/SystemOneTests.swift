@@ -3,7 +3,7 @@ import Testing
 
 @testable import Ollama
 
-@Suite
+@Suite(.timeLimit(.minutes(1)))
 struct SystemOneTests {
     private func encode<T: Encodable>(_ value: T) throws -> String {
         let encoder = JSONEncoder()
@@ -106,6 +106,16 @@ struct SystemOneTests {
         #expect(decoded == questions)
     }
 
+    @Test("`JSONEncoder` and `JSONDecoder` do not keep the order of the criteria")
+    func roundTripSortsCriteria() throws {
+        let question = SystemOne.Question.choice(instructions: "i", criteria: ["z": "Z", "a": "A"])
+        let decoded = try JSONDecoder().decode(
+            SystemOne.Question.self, from: JSONEncoder().encode(question))
+
+        #expect(decoded == .choice(instructions: "i", criteria: ["a": "A", "z": "Z"]))
+        #expect(decoded != question)
+    }
+
     @Test
     func requestValueEncoding() throws {
         // The client builds its request body through `Value`,
@@ -154,7 +164,8 @@ struct SystemOneTests {
             response.answers["label"]
                 == .choice(
                     choice: "bug",
-                    probabilities: ["billing": 0.0125, "bug": 0.9781, "account": 0.0093],
+                    // A decoder of an app does not give the order of the keys.
+                    probabilities: ["account": 0.0093, "billing": 0.0125, "bug": 0.9781],
                     confidence: 0.8906
                 )
         )
@@ -192,6 +203,38 @@ struct SystemOneTests {
                     confidence: 0.1234
                 )
         )
+    }
+
+    /// Ollama keeps the answers in the order of the request (api/types.go:777),
+    /// and the probabilities in the order of the criteria (decision/types.go:34).
+    @Test
+    func responseKeepsOrder() async throws {
+        let keys = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
+        let numbers = keys.indices.map { "\"\($0 + 1)\":0.1" }.joined(separator: ",")
+        let texts = keys.indices.map { "\"\($0 + 1)\":\"Level\"" }.joined(separator: ",")
+        let options = keys.map { "\"\($0)\":0.1" }.joined(separator: ",")
+        let answers = keys.map { key in
+            key == "w"
+                ? #""w":{"type":"score","score":1,"legend":{\#(texts)},"probabilities":{\#(numbers)},"confidence":0}"#
+                : #""\#(key)":{"type":"choice","choice":"q","probabilities":{\#(options)},"confidence":0}"#
+        }
+        let server = StubServer(
+            .json(
+                #"{"model":"nimble","answers":{\#(answers.joined(separator: ","))},"usage":{"input_tokens":1,"output_tokens":1}}"#
+            ))
+        let response = try await server.client().systemOne(
+            model: "nimble", state: "State", questions: ["q": .noul(instructions: "Is it?")])
+
+        #expect(response.answers.keys == keys)
+        guard case .choice(_, let probabilities, _) = response.answers["q"],
+            case .score(_, let legend, let levels, _) = response.answers["w"]
+        else {
+            Issue.record("An answer has a different type.")
+            return
+        }
+        #expect(probabilities.keys == keys)
+        #expect(levels.keys == (1...10).map(String.init))
+        #expect(legend.keys == (1...10).map(String.init))
     }
 
     @Test

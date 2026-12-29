@@ -19,7 +19,7 @@ public enum SystemOne {
         case string(String)
 
         /// An object value, keyed by string.
-        case object([String: Value])
+        case object(Value.Object)
 
         /// An array value.
         case array([Value])
@@ -60,7 +60,9 @@ public enum SystemOne {
         ///
         /// The criteria map each option's key to its description,
         /// or to `nil` for a bare label.
-        case choice(instructions: Content, criteria: [String: String?])
+        /// Most models read the options in the order of the criteria,
+        /// so a different order can cause a different answer.
+        case choice(instructions: Content, criteria: OrderedObject<String?>)
 
         /// A yes/no question.
         ///
@@ -91,7 +93,7 @@ public enum SystemOne {
         /// `confidence` measures how strongly the model favors one answer over the others,
         /// from 0 to 1.
         /// It is not calibrated correctness.
-        case choice(choice: String, probabilities: [String: Double], confidence: Double)
+        case choice(choice: String, probabilities: OrderedObject<Double>, confidence: Double)
 
         /// The answer to a yes/no question.
         ///
@@ -106,9 +108,59 @@ public enum SystemOne {
         /// `legend` maps each zero-based index, as a string, to its criterion description.
         /// `probabilities` are likewise keyed by zero-based criterion indices as strings.
         case score(
-            score: Double, legend: [String: String], probabilities: [String: Double],
+            score: Double, legend: OrderedObject<String>, probabilities: OrderedObject<Double>,
             confidence: Double
         )
+    }
+}
+
+// MARK: - Request Values
+
+extension SystemOne.Content {
+    /// The content as part of a request.
+    var value: Value {
+        switch self {
+        case .string(let value):
+            return .string(value)
+        case .object(let value):
+            return .object(value)
+        case .array(let value):
+            return .array(value)
+        }
+    }
+}
+
+extension SystemOne.Question {
+    /// The question as part of a request.
+    var value: Value {
+        switch self {
+        case .choice(let instructions, let criteria):
+            return [
+                "type": "choice",
+                "instructions": instructions.value,
+                "criteria": .object(
+                    Value.Object(
+                        criteria.map { ($0.key, $0.value.map { .string($0) } ?? .null) })),
+            ]
+        case .noul(let instructions, let criteria):
+            var object: Value.Object = [
+                "type": "noul",
+                "instructions": instructions.value,
+            ]
+            if let criteria {
+                var outcomes: Value.Object = [:]
+                outcomes["true"] = criteria.whenTrue.map { .string($0) }
+                outcomes["false"] = criteria.whenFalse.map { .string($0) }
+                object["criteria"] = .object(outcomes)
+            }
+            return .object(object)
+        case .score(let instructions, let criteria):
+            return [
+                "type": "score",
+                "instructions": instructions.value,
+                "criteria": .array(criteria.map { .string($0) }),
+            ]
+        }
     }
 }
 
@@ -118,13 +170,14 @@ extension SystemOne.Content: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
 
-        if let value = try? container.decode(String.self) {
+        switch try container.decode(Value.self) {
+        case .string(let value):
             self = .string(value)
-        } else if let value = try? container.decode([String: Value].self) {
+        case .object(let value):
             self = .object(value)
-        } else if let value = try? container.decode([Value].self) {
+        case .array(let value):
             self = .array(value)
-        } else {
+        default:
             throw DecodingError.dataCorruptedError(
                 in: container, debugDescription: "Content must be a string, object, or array")
         }
@@ -163,7 +216,7 @@ extension SystemOne.Question: Codable {
 
         switch try container.decode(QuestionType.self, forKey: .type) {
         case .choice:
-            let criteria = try container.decode([String: String?].self, forKey: .criteria)
+            let criteria = try container.decode(OrderedObject<String?>.self, forKey: .criteria)
             self = .choice(instructions: instructions, criteria: criteria)
         case .noul:
             let criteria = try container.decodeIfPresent(NoulCriteria.self, forKey: .criteria)
@@ -218,7 +271,8 @@ extension SystemOne.Answer: Codable {
         case .choice:
             self = .choice(
                 choice: try container.decode(String.self, forKey: .choice),
-                probabilities: try container.decode([String: Double].self, forKey: .probabilities),
+                probabilities: try container.decode(
+                    OrderedObject<Double>.self, forKey: .probabilities),
                 confidence: try container.decode(Double.self, forKey: .confidence)
             )
         case .noul:
@@ -226,8 +280,9 @@ extension SystemOne.Answer: Codable {
         case .score:
             self = .score(
                 score: try container.decode(Double.self, forKey: .score),
-                legend: try container.decode([String: String].self, forKey: .legend),
-                probabilities: try container.decode([String: Double].self, forKey: .probabilities),
+                legend: try container.decode(OrderedObject<String>.self, forKey: .legend),
+                probabilities: try container.decode(
+                    OrderedObject<Double>.self, forKey: .probabilities),
                 confidence: try container.decode(Double.self, forKey: .confidence)
             )
         }
@@ -279,10 +334,6 @@ extension SystemOne.Content: ExpressibleByArrayLiteral {
 
 extension SystemOne.Content: ExpressibleByDictionaryLiteral {
     public init(dictionaryLiteral elements: (String, Value)...) {
-        var dictionary: [String: Value] = [:]
-        for (key, value) in elements {
-            dictionary[key] = value
-        }
-        self = .object(dictionary)
+        self = .object(Value.Object(elements))
     }
 }

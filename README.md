@@ -305,6 +305,9 @@ let response = try await client.chat(
 // }
 ```
 
+Many models generate the properties in the order of the schema,
+so you can put a property with the reasons before the property with the answer.
+In a chat, a model that uses the template of its GGUF file generates them in alphabetical order.
 The format parameter works with both `chat` and `generate` methods.
 
 ### Using Thinking Models
@@ -425,50 +428,15 @@ let weatherTool = Tool<WeatherInput, WeatherOutput>(
 }
 ```
 
-> [!IMPORTANT]
-> In version 1.3.0 and later,
-> the `parameters` argument should contain only the properties object,
-> not the full JSON schema of the tool.
->
-> For backward compatibility,
-> passing a full schema in the `parameters` argument
-> (with `"type"`, `"properties"`, and `"required"` fields)
-> is still supported but deprecated and will emit a warning in debug builds.
->
-> <details>
-> <summary>Click to see code examples of old vs. new format</summary>
->
-> ```swift
-> // ✅ New format
-> let weatherTool = Tool<WeatherInput, WeatherOutput>(
->     name: "get_current_weather",
->     description: "Get the current weather for a city",
->     parameters: [
->         "city": [
->             "type": "string",
->             "description": "The city to get weather for"
->         ]
->     ],
->     required: ["city"]
-> ) { /* implementation */ }
->
-> // ❌ Deprecated format (still works but not recommended)
-> let weatherTool = Tool<WeatherInput, WeatherOutput>(
->     name: "get_current_weather",
->     description: "Get the current weather for a city",
->     parameters: [
->         "type": "object",
->         "properties": [
->             "city": [
->                 "type": "string",
->                 "description": "The city to get weather for"
->             ]
->         ],
->         "required": ["city"]
->     ]
-> ) { /* implementation */ }
-> ```
-> </details>
+The `parameters` argument has the [JSON Schema](https://json-schema.org) of each parameter,
+and the client keeps their order.
+To use other keywords, such as `$defs`,
+pass a complete schema that has `"type": "object"` and `"properties"`.
+
+The arguments of a tool call are JSON values.
+A whole number outside the range of `Int` becomes a `Double`, which has a precision of 15 to 17 digits,
+so `9223372036854775809` becomes `9223372036854776000`.
+For a long identifier, use a parameter with the type `string`.
 
 #### Using Tools in Chat
 
@@ -655,6 +623,8 @@ do {
     print("Error: \(error)")
 }
 ```
+
+The answers and the probabilities have the order of the request.
 
 ### Managing models
 
@@ -884,6 +854,61 @@ let stream = try await client.chatStream(model: "llama3.2", messages: messages)
 let stream = client.chatStream(model: "llama3.2", messages: messages)
 ```
 
+### JSON objects keep the order of their keys
+
+Many models read the parameters of a tool, the properties of a schema,
+or the options of a System One question in the order that you send them.
+Version 1 sent them in a random order, which could change the answer.
+JSON objects are now `Value.Object` values.
+Dictionary literals compile without a change.
+Convert a dictionary in a variable:
+
+```swift
+// Before
+let properties: [String: Value] = ["city": ["type": "string"]]
+let schema = Value.object(["type": "object", "properties": .object(properties)])
+let names = schema.objectValue.map { Array($0.keys) }
+
+// After
+let properties: Value.Object = ["city": ["type": "string"]]
+let schema = Value.object(["type": "object", "properties": .object(properties)])
+let names = schema.objectValue.map { Array($0.keys) }
+
+// Or, to convert between the types
+let dictionary: [String: Value] = properties.dictionary
+let sorted = Value.Object(dictionary)
+```
+
+This applies to `Value.object`, to the arguments of a tool call,
+and to the schema and the parameters of a `Tool`.
+In System One, it applies to the questions, the criteria of a choice, a state that is an object,
+the answers, the probabilities, and the legend of a score.
+Convert a dictionary of questions with `OrderedObject(questions)`.
+
+```swift
+// Before
+let function: [String: Value] = ["name": "echo", "parameters": ["type": "object"]]
+let tool = Tool<String, String>(schema: function) { $0 }
+
+// After
+let function: [String: Value] = ["name": "echo", "parameters": ["type": "object"]]
+let tool = Tool<String, String>(schema: Value.Object(function)) { $0 }
+```
+
+Two objects are equal only if their keys have the same order.
+A model can write the arguments of a tool call in any order, so compare the `dictionary` of each object:
+
+```swift
+// Before
+let isTokyo = call.function.arguments == ["city": "Tokyo", "unit": "celsius"]
+
+// After
+let isTokyo = call.function.arguments.dictionary == ["city": "Tokyo", "unit": "celsius"]
+```
+
+This comparison ignores the order of one object.
+For an object in this object, compare the `dictionary` of that object also.
+
 ### The client does not use the main actor
 
 `Client` was isolated to the main actor, so each response was decoded there.
@@ -912,6 +937,27 @@ extension Client {
 The properties `totalDuration`, `loadDuration`, and `promptEvalCount` are now optional,
 because the server omits them when they are zero.
 
+### Data URL functions are gone
+
+Other packages, such as the MCP Swift SDK, added functions with the same names to `Data`,
+so an app that used two of these packages could not call the functions.
+Use a `Value` instead:
+
+```swift
+// Before
+let url = image.dataURLEncoded(mimeType: "image/png")
+let isDataURL = Data.isDataURL(string: url)
+let content = Data.parseDataURL(url)?.data
+
+// After
+let url = Value.data(mimeType: "image/png", image).description
+let isDataURL = Value.string(url).dataValue != nil
+let content = Value.string(url).dataValue?.1
+```
+
+`isDataURL` checked only the form of the text.
+`dataValue` is also `nil` if the client cannot decode the data, as in `data:image/png;base64,?`.
+
 ### Changes to initializers and references
 
 `Client.init` has one more parameter.
@@ -937,6 +983,16 @@ The compiler does not find these changes:
   throws a `CancellationError`, also if the stream is complete.
   Before, it continued with the next chunk.
   Use one loop, or one iterator from `makeAsyncIterator()`.
+- **Objects with a different order are not equal.**
+  The operator `==` compares the order of the keys, as in `response.message == expected`.
+  `JSONEncoder` and `JSONDecoder` do not keep the order,
+  so a message that you save and read again can be different from the original message.
+- **Values have a limit of 80 levels, and a response has a limit of 64 levels.**
+  If objects and arrays are nested more deeply, as in the arguments of a tool call,
+  the client throws an error with the code `.decodingFailed` for a response
+  or `.invalidRequest` for a request.
+  `JSONDecoder` and `JSONEncoder` throw an error for a `Value`.
+  Before, `JSONDecoder` accepted 512 levels, but fewer levels could stop the program.
 - **A response with the status 200 can be an error.**
   If a complete response contains an error from the server, the client throws it.
   Before, the client ignored the error if it could decode the response.
@@ -963,6 +1019,11 @@ The compiler does not find these changes:
 - **The path of the host is kept.**
   For the host `https://example.com/ollama`, the client uses `https://example.com/ollama/api/chat`.
   Before, it removed `/ollama`. If your host ends with `/api`, remove that part.
+- **Text that looks like a data URL stays text.**
+  A string such as `data:text/plain;base64,SGk=` in a response is a `Value.string`, not a `Value.data`.
+  The property `dataValue` decodes it.
+- **A complete schema for a tool keeps all of its keywords.**
+  If the `parameters` of a `Tool` are a complete JSON Schema, version 1 removed keywords such as `$defs`.
 - **`Client.Error` is a `LocalizedError`.**
   If you added this conformance, remove yours, because Swift ignores it.
   For your own text, use a property with a different name, such as `title`.

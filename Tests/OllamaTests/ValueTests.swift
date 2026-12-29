@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import Ollama
@@ -186,5 +187,78 @@ struct ValueTests {
         #expect(Int(object) == nil)
         #expect(Double(object) == nil)
         #expect(String(object) == nil)
+    }
+
+    @Test(
+        "Text that looks like a data URL does not change",
+        arguments: [
+            "data:,hello world",
+            "data: apples, oranges and pears",
+            "data:text/plain;charset=utf-8,Hello%2C%20World%21",
+            "data:image/png;base64,iVBORw0KGgo=",
+        ])
+    func dataURLText(text: String) throws {
+        let value = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode([text]))
+        #expect(value == .array([.string(text)]))
+        #expect(try Value(["content": text]).objectValue?["content"] == .string(text))
+    }
+
+    @Test("Values in standard collections keep the order of their objects")
+    func testValueFromCollectionsOfValues() throws {
+        let object: Value = ["zoom": 1, "area": 2, "mid": 3]
+
+        let array = try Value([object, "text"])
+        #expect(array.arrayValue?.first?.objectValue?.keys == ["zoom", "area", "mid"])
+
+        let dictionary = try Value(["b": object, "a": nil])
+        #expect(dictionary.objectValue?.keys == ["a", "b"])
+        #expect(dictionary.objectValue?["b"]?.objectValue?.keys == ["zoom", "area", "mid"])
+
+        #expect(try Value([Int]()) == .array([]))
+        #expect(try Value([String: Int]()) == .object([:]))
+        #expect(try Value([1, 2]) == [1, 2])
+    }
+
+    @Test("Data from a data URL")
+    func dataFromDataURL() throws {
+        let data = Data("Hello, World!".utf8)
+
+        let decoded = try #require(Value.string("data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==").dataValue)
+        #expect(decoded.mimeType == "text/plain")
+        #expect(decoded.1 == data)
+
+        #expect(Value.data(mimeType: "text/plain", data).dataValue?.1 == data)
+        #expect(Value.string("Hello, World!").dataValue == nil)
+    }
+
+    @Test
+    func intAsDouble() {
+        #expect(Value.int(1).doubleValue == 1)
+    }
+
+    @Test(arguments: ["42", "-1", "1.5", "true", "null", "1e3"])
+    func textThatLooksLikeAnotherType(text: String) throws {
+        let value = try JSONDecoder().decode(Value.self, from: Data("[\"\(text)\"]".utf8))
+        #expect(value == .array([.string(text)]))
+    }
+
+    @Test(
+        "Numbers that lose digits, as the documentation of `Value.double` describes",
+        arguments: [
+            ("9223372036854775807", .int(.max), "9223372036854775807"),
+            ("9223372036854775809", .double(9_223_372_036_854_775_808), "9223372036854776000"),
+            ("-9223372036854775809", .double(-9_223_372_036_854_775_808), "-9223372036854776000"),
+            ("1e-400", .int(0), "0"),
+            ("0.12345678901234567890", .double(0.12345678901234568), "0.12345678901234568"),
+        ] as [(String, Value, String)])
+    func numbersOutsideRange(json: String, value: Value, text: String) throws {
+        let decoded = try JSONDecoder().decode(Value.self, from: Data(json.utf8))
+        #expect(decoded == value)
+        #expect(String(decoding: try decoded.jsonData, as: UTF8.self) == text)
+    }
+
+    @Test
+    func rejectsNumberThatIsTooLarge() {
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(Value.self, from: Data("1e400".utf8)) }
     }
 }

@@ -20,6 +20,9 @@ final class StubServer: @unchecked Sendable {
         var json: [String: Any] {
             (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
         }
+
+        /// The body as text, which shows the order of the keys.
+        var text: String { String(decoding: body, as: UTF8.self) }
     }
 
     /// A response that the server sends.

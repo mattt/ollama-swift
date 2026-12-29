@@ -3,15 +3,80 @@ import Testing
 
 @testable import Ollama
 
+/// The JSON of each request, with the names of the fields in Ollama v0.40.26, `api/types.go`.
 @Suite(.timeLimit(.minutes(1)))
 struct RequestTests {
+    private static let image = Data([1, 2, 3])
+
+    /// The responses are from docs/api.md:147-160, :688-703, and :1700-1711, without the metrics.
+    private let server = StubServer { request in
+        switch request.path {
+        case "/api/generate":
+            return .json(
+                #"{"model":"m","created_at":"2023-08-04T19:22:45.499127Z","response":"","done":true}"#)
+        case "/api/chat":
+            return .json(
+                #"{"model":"m","created_at":"2023-12-12T14:13:43.416799Z","message":{"role":"assistant","content":"Hello!"},"done":true}"#
+            )
+        case "/api/embed":
+            return .json(#"{"model":"all-minilm","embeddings":[[0.010071029,-0.0017594862]]}"#)
+        case "/api/show":
+            return .json(
+                #"{"modelfile":"","template":"","details":{"parent_model":"","format":"gguf","family":"llama","families":null,"parameter_size":"8B","quantization_level":"Q4_0"},"model_info":{},"capabilities":[]}"#
+            )
+        case "/api/create":
+            return .lines([#"{"status":"success"}"#])
+        case "/v1/systemone":
+            return .json(
+                #"{"model":"nimble","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}"#)
+        default:
+            return .json("404 page not found", status: 404)
+        }
+    }
+
+    @Test
+    func generateWithParameters() async throws {
+        let client = server.client()
+        _ = try await client.generate(
+            model: "m", prompt: "p", images: [Self.image], format: "json", options: ["seed": 1],
+            system: "y", template: "t", context: [1], raw: true, think: true, keepAlive: .none)
+        for try await _ in client.generateStream(
+            model: "m", prompt: "p", images: [Self.image], format: "json", options: ["seed": 1],
+            system: "y", template: "t", context: [1], raw: true, think: true, keepAlive: .none)
+        {}
+
+        #expect(
+            server.requests.map(\.text)
+                == ["false", "true"].map {
+                    #"{"model":"m","prompt":"p","stream":\#($0),"raw":true,"images":["AQID"],"format":"json","options":{"seed":1},"system":"y","template":"t","context":[1],"think":true,"keep_alive":0}"#
+                })
+    }
+
+    @Test
+    func chatWithParameters() async throws {
+        let client = server.client()
+        let tool = Tool<String, String>(schema: ["name": "f"]) { $0 }
+        _ = try await client.chat(
+            model: "m", messages: [.user("Hi")], options: ["seed": 1], format: "json",
+            tools: [tool], think: false, keepAlive: .seconds(5))
+        for try await _ in client.chatStream(
+            model: "m", messages: [.user("Hi")], options: ["seed": 1], format: "json",
+            tools: [tool], think: false, keepAlive: .seconds(5))
+        {}
+
+        #expect(
+            server.requests.map(\.text)
+                == ["false", "true"].map {
+                    #"{"model":"m","messages":[{"role":"user","content":"Hi"}],"stream":\#($0),"options":{"seed":1},"format":"json","tools":[{"type":"function","function":{"name":"f"}}],"think":false,"keep_alive":"5s"}"#
+                })
+    }
+
     private struct InvalidTool: ToolProtocol {
         var schema: any (Codable & Sendable) { ["maximum": Double.infinity] }
     }
 
     @Test("A stream reports an error in the request")
     func invalidRequest() async throws {
-        let server = StubServer(.json("{}"))
         let client = server.client()
         let toolError = await #expect(throws: Client.Error.self) {
             for try await _ in client.chatStream(model: "m", messages: [], tools: [InvalidTool()]) {}
@@ -25,5 +90,43 @@ struct RequestTests {
         }
         #expect(error?.code == .invalidRequest)
         #expect(server.requests.isEmpty)
+    }
+
+    @Test
+    func embed() async throws {
+        // api/types.go:787-814
+        let client = server.client()
+        _ = try await client.embed(model: "m", input: "a")
+        _ = try await client.embed(model: "m", input: "")
+        _ = try await client.embed(
+            model: "m", inputs: ["a", "b"], truncate: false, options: ["num_ctx": 8])
+
+        #expect(
+            server.requests.map(\.text) == [
+                #"{"model":"m","input":"a","truncate":true}"#,
+                #"{"model":"m","input":"","truncate":true}"#,
+                #"{"model":"m","input":["a","b"],"truncate":false,"options":{"num_ctx":8}}"#,
+            ])
+    }
+
+    @Test
+    func systemOne() async throws {
+        // api/types.go:746-766
+        _ = try await server.client().systemOne(
+            model: "m", state: "s", questions: ["q": .noul(instructions: "i")],
+            images: [Self.image], keepAlive: .none)
+
+        #expect(
+            try server.request().text
+                == #"{"model":"m","state":"s","questions":{"q":{"type":"noul","instructions":"i"}},"images":["AQID"],"keep_alive":0}"#
+        )
+    }
+
+    @Test
+    func show() async throws {
+        // api/types.go:929-943
+        _ = try await server.client().showModel("m")
+
+        #expect(try server.request().text == #"{"model":"m"}"#)
     }
 }

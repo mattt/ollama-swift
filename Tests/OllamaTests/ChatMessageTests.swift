@@ -3,7 +3,7 @@ import Testing
 
 @testable import Ollama
 
-@Suite
+@Suite(.timeLimit(.minutes(1)))
 struct ChatMessageTests {
     @Test
     func decodesToolCallID() throws {
@@ -86,5 +86,19 @@ struct ChatMessageTests {
         let value = try Value(message)
         let toolCalls = try #require(value.objectValue?["tool_calls"]?.arrayValue)
         #expect(toolCalls.first?.objectValue?["id"] == .string("call_1"))
+    }
+
+    @Test
+    func sendsTextUnchanged() async throws {
+        // The documented final object of a chat: ollama v0.40.26, docs/api.md:688-703
+        let server = StubServer(
+            .json(
+                #"{"model":"llama3.2","created_at":"2023-12-12T14:13:43.416799Z","message":{"role":"assistant","content":"Hello!"},"done":true}"#
+            ))
+        _ = try await server.client().chat(
+            model: "llama3.2", messages: [.user("data: apples, oranges and pears")])
+
+        let messages = try server.request().json["messages"] as? [[String: String]]
+        #expect(messages == [["role": "user", "content": "data: apples, oranges and pears"]])
     }
 }

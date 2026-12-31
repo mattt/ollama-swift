@@ -25,12 +25,16 @@ To update from version 1, see [Migrating to 2.0](#migrating-to-20).
 
 > [!NOTE]
 > Most of the example code for this library uses the
-> [llama3.2](https://ollama.com/library/llama3.2) model.
+> [qwen3.5:4b](https://ollama.com/library/qwen3.5:4b) model.
 > Run the following command to download the model to run these examples yourself:
 >
 > ```
-> ollama pull llama3.2
+> ollama pull qwen3.5:4b
 > ```
+>
+> By default, this model thinks before it answers.
+> Some examples set `think` to `false` to get the answer sooner.
+> See [Using Thinking Models](#using-thinking-models).
 
 ### Initializing the client
 
@@ -102,7 +106,7 @@ that has the message and the HTTP status of the server:
 
 ```swift
 do {
-    let response = try await client.generate(model: "llama3.2", prompt: "Hello!")
+    let response = try await client.generate(model: "qwen3.5:4b", prompt: "Hello!")
     print(response.response)
 } catch let error as Client.Error where error.statusCode == 404 {
     print("Pull the model first: \(error.message)")
@@ -124,12 +128,13 @@ Generate text using a specified model:
 ```swift
 do {
     let response = try await client.generate(
-        model: "llama3.2",
+        model: "qwen3.5:4b",
         prompt: "Tell me a joke about Swift programming.",
         options: [
             "temperature": 0.7,
             "num_predict": 100
         ],
+        think: false,  // Thinking also counts toward `num_predict`
         keepAlive: .minutes(10)  // Keep model loaded for 10 minutes
     )
     print(response.response)
@@ -145,12 +150,13 @@ Generate text in a streaming fashion to receive responses in real-time:
 ```swift
 do {
     let stream = client.generateStream(
-        model: "llama3.2",
+        model: "qwen3.5:4b",
         prompt: "Tell me a joke about Swift programming.",
         options: [
             "temperature": 0.7,
             "num_predict": 100
-        ]
+        ],
+        think: false
     )
 
     var fullResponse = ""
@@ -181,7 +187,7 @@ To use all options, create a request:
 
 ```swift
 var request = Client.GenerateRequest(
-    model: "qwen2.5-coder",
+    model: "qwen2.5-coder:1.5b",
     prompt: "func add(_ a: Int, _ b: Int) -> Int {"
 )
 request.suffix = "}"  // The model writes the text between the prompt and the suffix
@@ -197,6 +203,9 @@ for token in response.logprobs ?? [] {
 }
 ```
 
+Only some models accept a suffix, such as qwen2.5-coder.
+The property `capabilities` of `showModel(_:)` contains `.insert` for such a model.
+
 Chats, embeddings, and other functions also have a request type,
 such as `Client.ChatRequest`.
 
@@ -207,11 +216,12 @@ Generate a chat completion:
 ```swift
 do {
     let response = try await client.chat(
-        model: "llama3.2",
+        model: "qwen3.5:4b",
         messages: [
             .system("You are a helpful assistant."),
             .user("In which city is Apple Inc. located?")
         ],
+        think: false,
         keepAlive: .minutes(10)  // Keep model loaded for 10 minutes
     )
     print(response.message.content)
@@ -227,11 +237,12 @@ Stream chat responses to get real-time partial completions:
 ```swift
 do {
     let stream = client.chatStream(
-        model: "llama3.2",
+        model: "qwen3.5:4b",
         messages: [
             .system("You are a helpful assistant."),
             .user("Write a short poem about Swift programming.")
-        ]
+        ],
+        think: false
     )
 
     var fullContent = ""
@@ -251,7 +262,7 @@ You can also stream chat responses when using tools:
 ```swift
 do {
     let stream = client.chatStream(
-        model: "llama3.2",
+        model: "qwen3.5:4b",
         messages: [
             .system("You are a helpful assistant that can check the weather."),
             .user("What's the weather like in Portland?")
@@ -286,7 +297,7 @@ Add images to a message for a [model with vision](https://ollama.com/search?c=vi
 let image = try Data(contentsOf: URL(fileURLWithPath: "photo.jpg"))
 
 let response = try await client.chat(
-    model: "gemma3",
+    model: "qwen3.5:4b",
     messages: [.user("What is in this picture?", images: [image])]
 )
 print(response.message.content)
@@ -301,9 +312,10 @@ or specify a full [JSON Schema](https://json-schema.org):
 ```swift
 // Simple JSON format
 let response = try await client.chat(
-    model: "llama3.2",
+    model: "qwen3.5:4b",
     messages: [.user("List 3 colors.")],
-    format: "json"
+    format: "json",
+    think: false
 )
 ```
 
@@ -328,9 +340,10 @@ let schema: Value = [
 ]
 
 let response = try await client.chat(
-    model: "llama3.2",
+    model: "qwen3.5:4b",
     messages: [.user("List 3 colors with their hex codes.")],
-    format: schema
+    format: schema,
+    think: false
 )
 
 // The response will be a JSON object matching the schema:
@@ -358,7 +371,7 @@ This is particularly useful for complex reasoning tasks.
 ```swift
 // Generate with thinking enabled
 let response = try await client.generate(
-    model: "deepseek-r1:8b",
+    model: "qwen3.5:4b",
     prompt: "What is 17 * 23? Show your work.",
     think: true
 )
@@ -371,7 +384,7 @@ You can also use thinking in chat conversations:
 
 ```swift
 let response = try await client.chat(
-    model: "deepseek-r1:8b",
+    model: "qwen3.5:4b",
     messages: [
         .system("You are a helpful mathematician."),
         .user("Calculate 9.9 + 9.11 and explain your reasoning.")
@@ -417,14 +430,14 @@ This is useful for managing memory usage and response times.
 ```swift
 // Keep the model loaded for 10 minutes
 let response = try await client.generate(
-    model: "llama3.2",
+    model: "qwen3.5:4b",
     prompt: "Hello!",
     keepAlive: .minutes(10)
 )
 
 // Unload the model immediately after the response
 let lastResponse = try await client.generate(
-    model: "llama3.2",
+    model: "qwen3.5:4b",
     prompt: "Goodbye!",
     keepAlive: .none
 )
@@ -449,7 +462,7 @@ allowing models to perform complex tasks or interact with external services.
 
 > [!NOTE]
 > Tool support requires a [compatible model](https://ollama.com/search?c=tools),
-> such as llama3.2.
+> such as qwen3.5.
 
 #### Creating a Tool
 
@@ -506,7 +519,7 @@ let messages: [Chat.Message] = [
 ]
 
 let response = try await client.chat(
-    model: "llama3.2",
+    model: "qwen3.5:4b",
     messages: messages,
     tools: [weatherTool]
 )
@@ -559,7 +572,7 @@ var messages: [Chat.Message] = [
 
 // First turn - model calls the tool
 let response1 = try await client.chat(
-    model: "llama3.2",
+    model: "qwen3.5:4b",
     messages: messages,
     tools: [rgbToHexTool]
 )
@@ -586,7 +599,7 @@ for toolCall in response1.message.toolCalls ?? [] {
 
 // Second turn - model uses the tool result
 let response2 = try await client.chat(
-    model: "llama3.2",
+    model: "qwen3.5:4b",
     messages: messages,
     tools: [rgbToHexTool]
 )
@@ -707,7 +720,7 @@ Get detailed information about a specific model:
 
 ```swift
 do {
-    let modelInfo = try await client.showModel("llama3.2")
+    let modelInfo = try await client.showModel("qwen3.5:4b")
     print("Modelfile: \(modelInfo.modelfile)")
     print("Parameters: \(modelInfo.parameters ?? "None")")
     print("Template: \(modelInfo.template)")
@@ -723,7 +736,7 @@ Download a model from the Ollama library:
 
 ```swift
 do {
-    try await client.pullModel("llama3.2")
+    try await client.pullModel("qwen3.5:4b")
     print("Model successfully pulled")
 } catch {
     print("Error: \(error)")
@@ -733,7 +746,7 @@ do {
 Show the progress of the download:
 
 ```swift
-for try await progress in client.pullModelStream("llama3.2") {
+for try await progress in client.pullModelStream("qwen3.5:4b") {
     if let fraction = progress.fractionCompleted {
         print("\(progress.status): \(fraction.formatted(.percent))")
     } else {
@@ -749,7 +762,7 @@ Create a model from another model:
 ```swift
 try await client.createModel(
     name: "mario",
-    from: "llama3.2",
+    from: "qwen3.5:4b",
     system: "You are Mario from Super Mario Bros.",
     parameters: ["temperature": 1]
 )
@@ -783,8 +796,8 @@ do {
 #### Copying and deleting a model
 
 ```swift
-try await client.copyModel(source: "llama3.2", destination: "llama3.2-backup")
-try await client.deleteModel("llama3.2-backup")
+try await client.copyModel(source: "qwen3.5:4b", destination: "qwen3.5-backup")
+try await client.deleteModel("qwen3.5-backup")
 ```
 
 ## Migrating to 2.0
@@ -819,7 +832,7 @@ in the requests of `createModel`, `deleteModel`, `pullModel`, `pushModel`, and `
 
 ```swift
 // Before
-if try await client.pullModel("llama3.2") {
+if try await client.pullModel("qwen3.5:4b") {
     print("Model successfully pulled")
 } else {
     print("Failed to pull model")
@@ -827,7 +840,7 @@ if try await client.pullModel("llama3.2") {
 
 // After
 do {
-    try await client.pullModel("llama3.2")
+    try await client.pullModel("qwen3.5:4b")
     print("Model successfully pulled")
 } catch {
     print("Failed to pull model: \(error)")
@@ -843,7 +856,7 @@ Use `createModel(name:from:)` or `createModel(_:)`.
 let created = try await client.createModel(
     name: "mario",
     modelfile: """
-    FROM llama3.2
+    FROM qwen3.5:4b
     SYSTEM You are Mario from Super Mario Bros.
     """
 )
@@ -851,7 +864,7 @@ let created = try await client.createModel(
 // After
 try await client.createModel(
     name: "mario",
-    from: "llama3.2",
+    from: "qwen3.5:4b",
     system: "You are Mario from Super Mario Bros."
 )
 ```
@@ -919,10 +932,10 @@ The compiler gives a warning for `try` and `await` that are not necessary.
 
 ```swift
 // Before
-let stream = try await client.chatStream(model: "llama3.2", messages: messages)
+let stream = try await client.chatStream(model: "qwen3.5:4b", messages: messages)
 
 // After
-let stream = client.chatStream(model: "llama3.2", messages: messages)
+let stream = client.chatStream(model: "qwen3.5:4b", messages: messages)
 ```
 
 ### Durations are `Duration` values
@@ -1025,11 +1038,11 @@ Convert a Boolean in a variable:
 ```swift
 // Before
 let response = try await client.chat(
-    model: "deepseek-r1:8b", messages: messages, think: showsThinking)
+    model: "qwen3.5:4b", messages: messages, think: showsThinking)
 
 // After
 let response = try await client.chat(
-    model: "deepseek-r1:8b", messages: messages, think: Think(showsThinking))
+    model: "qwen3.5:4b", messages: messages, think: Think(showsThinking))
 ```
 
 For an optional Boolean, use `showsThinking.map { Think($0) }`.
@@ -1065,10 +1078,10 @@ To use your own template, call `generate`.
 ```swift
 // Before
 let response = try await client.chat(
-    model: "llama3.2", messages: messages, template: "{{ .Prompt }}")
+    model: "qwen3.5:4b", messages: messages, template: "{{ .Prompt }}")
 
 // After
-let response = try await client.chat(model: "llama3.2", messages: messages)
+let response = try await client.chat(model: "qwen3.5:4b", messages: messages)
 ```
 
 ### System One questions and answers are structures

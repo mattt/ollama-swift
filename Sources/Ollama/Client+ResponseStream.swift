@@ -7,7 +7,7 @@ extension Client {
     /// Read the objects with a loop:
     ///
     /// ```swift
-    /// let stream = client.generateStream(model: "llama3.2", prompt: "Tell me a story.")
+    /// let stream = client.generateStream(model: "qwen3.5:4b", prompt: "Tell me a story.", think: false)
     /// for try await chunk in stream {
     ///     print(chunk.response, terminator: "")
     ///     if isStopped { break }

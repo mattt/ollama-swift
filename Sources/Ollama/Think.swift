@@ -4,7 +4,7 @@
 /// or a string for a level that the model defines:
 ///
 /// ```swift
-/// try await client.chat(model: "deepseek-r1", messages: messages, think: true)
+/// try await client.chat(model: "qwen3.5:4b", messages: messages, think: true)
 /// try await client.chat(model: "gpt-oss", messages: messages, think: .high)
 /// try await client.chat(model: "qwen4", messages: messages, think: "xhigh")
 /// ```

@@ -7,10 +7,10 @@ public enum Model {
     /// This structure is used to uniquely identify models in the Ollama ecosystem.
     ///
     /// ```swift
-    /// let id: Model.ID = "hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M"
+    /// let id: Model.ID = "hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
     /// id.host  // "hf.co"
-    /// id.namespace  // "bartowski"
-    /// id.model  // "Llama-3.2-1B-Instruct-GGUF"
+    /// id.namespace  // "unsloth"
+    /// id.model  // "Qwen3.5-4B-GGUF"
     /// id.tag  // "Q4_K_M"
     /// ```
     ///
@@ -62,7 +62,7 @@ public enum Model {
 
         /// Initializes a `Model.ID` from a raw string value.
         /// The raw value should be in the format `"[[host/]namespace/]model[:tag]"`.
-        /// If the tag is empty, as in `"llama3.2:"`, the identifier has no tag.
+        /// If the tag is empty, as in `"qwen3.5:"`, the identifier has no tag.
         ///
         /// - Returns: `nil` if a different part of the identifier is empty, as in `"namespace/"`.
         public init?(rawValue: RawValue) {

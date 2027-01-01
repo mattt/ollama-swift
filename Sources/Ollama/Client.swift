@@ -560,7 +560,7 @@ extension Client {
     /// A request for a response to a prompt.
     ///
     /// ```swift
-    /// var request = Client.GenerateRequest(model: "codellama:code", prompt: "def add(")
+    /// var request = Client.GenerateRequest(model: "qwen2.5-coder:1.5b", prompt: "def add(")
     /// request.suffix = "return c"
     /// let response = try await client.generate(request)
     /// ```
@@ -888,7 +888,8 @@ extension Client {
     /// A request for the next message in a chat.
     ///
     /// ```swift
-    /// var request = Client.ChatRequest(model: "llama3.2", messages: [.user("Why is the sky blue?")])
+    /// var request = Client.ChatRequest(model: "qwen3.5:4b", messages: [.user("Why is the sky blue?")])
+    /// request.think = false
     /// request.logprobs = true
     /// let response = try await client.chat(request)
     /// ```
@@ -1409,6 +1410,7 @@ extension Client {
     ///
     /// System One requires Ollama v0.35.0 or later,
     /// or v0.40.5 or later for cloud models.
+    /// For the current `nimble` model, use v0.40.4 or later.
     ///
     /// - Parameter request: The request.
     /// - Returns: A `SystemOneResponse` containing the answers and token usage.
@@ -1421,7 +1423,8 @@ extension Client {
     ///
     /// System One requires Ollama v0.35.0 or later,
     /// or v0.40.5 or later for cloud models.
-    /// It returns one JSON response.
+    /// For the current `nimble` model, use v0.40.4 or later.
+    /// System One returns one JSON response.
     /// Streaming, video, tools, and generation controls are not supported.
     ///
     /// - Parameters:
@@ -1917,7 +1920,7 @@ extension Client {
     /// Downloads a model from the Ollama library, and reports the progress.
     ///
     /// ```swift
-    /// for try await progress in client.pullModelStream("llama3.2") {
+    /// for try await progress in client.pullModelStream("qwen3.5:4b") {
     ///     if let fraction = progress.fractionCompleted {
     ///         print("\(progress.status): \(fraction.formatted(.percent))")
     ///     } else {

@@ -651,6 +651,7 @@ do {
 System One answers choice, yes/no, and scoring questions about a state
 with a model trained for decisions, such as Nimble.
 It requires Ollama v0.35.0 or later (v0.40.5 or later for cloud models).
+For the current `nimble` model, use v0.40.4 or later.
 
 ```swift
 do {

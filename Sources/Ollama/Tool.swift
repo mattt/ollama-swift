@@ -15,7 +15,7 @@ public protocol ToolProtocol: Sendable {
 /// or other services.
 ///
 /// Tools can be provided to Ollama models that support tool calling
-/// (like Llama 3.2, Qwen 3.5, etc.) to extend their capabilities.
+/// (like Qwen 3.5, gpt-oss, etc.) to extend their capabilities.
 public struct Tool<Input: Codable, Output: Codable>: ToolProtocol {
     /// A JSON Schema for the tool.
     ///

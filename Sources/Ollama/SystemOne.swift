@@ -6,6 +6,7 @@ import Foundation
 /// with a model trained for decisions, such as Nimble.
 /// It requires Ollama v0.35.0 or later,
 /// or v0.40.5 or later for cloud models.
+/// For the current `nimble` model, use v0.40.4 or later.
 ///
 /// - SeeAlso: [System One API Documentation](https://docs.ollama.com/api/systemone)
 public enum SystemOne {

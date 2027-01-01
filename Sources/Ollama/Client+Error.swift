@@ -11,7 +11,7 @@ extension Client {
     ///
     /// ```swift
     /// do {
-    ///     let response = try await client.showModel("llama3.2")
+    ///     let response = try await client.showModel("qwen3.5:4b")
     /// } catch let error as Client.Error where error.statusCode == 404 {
     ///     print("Pull the model first: \(error.message)")
     /// }
